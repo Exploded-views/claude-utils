@@ -96,7 +96,10 @@ func brokenOrRight(path string) string { b, _ := os.ReadFile(path); return strin
 // and the link exists.
 func confirmed(t *testing.T) (path string, calls *[]string) {
 	t.Helper()
-	path, calls = unitEnv(t, strings.Replace(brokenUnit, "multi-user.target", "default.target", 1))
+	unit := strings.Replace(brokenUnit, "multi-user.target", "default.target", 1)
+	// the record-stop hook, as a current release writes it
+	unit = strings.Replace(unit, "\nRestart=always", "\nExecStopPost=-/usr/local/bin/claude-memsync \"record-stop\"\nRestart=always", 1)
+	path, calls = unitEnv(t, unit)
 	if err := os.MkdirAll(filepath.Dir(wantsLink(path)), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +433,8 @@ func TestInstallRerun_SameArgsAndRightUnitKeepsKardianosBehaviour(t *testing.T) 
 	exe, _ := os.Executable()
 	b, _ := os.ReadFile(path)
 	cur := strings.Replace(string(b), execLine(t, path), execStartLine(exe, []string{"run", "--config", "/x/config.json"}), 1)
-	cur = strings.Replace(cur, conditionKey+"/usr/local/bin/claude-memsync", conditionKey+exe, 1) // the Condition names this build too
+	cur = strings.Replace(cur, conditionKey+"/usr/local/bin/claude-memsync", conditionKey+exe, 1)      // the Condition names this build too
+	cur = strings.Replace(cur, "ExecStopPost=-/usr/local/bin/claude-memsync", "ExecStopPost=-"+exe, 1) // and so does the hook
 	os.WriteFile(path, []byte(cur), 0o644)
 	installed := false
 	kardianosInstall = func(svc service.Service) error { installed = true; return nil }
