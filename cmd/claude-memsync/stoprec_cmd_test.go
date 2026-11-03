@@ -83,6 +83,30 @@ func TestRecordStop_CleanStopWritesNothingAndSpawnsNothing(t *testing.T) {
 	}
 }
 
+// systemd reports SERVICE_RESULT=success with EXIT_CODE=killed and
+// EXIT_STATUS=TERM for a plain `systemctl stop` (SIGTERM is the stop signal).
+// SERVICE_RESULT=success alone is a clean stop.
+func TestRecordStop_SuccessResultIsCleanWhateverTheExitCode(t *testing.T) {
+	for _, c := range []map[string]string{
+		{"SERVICE_RESULT": "success", "EXIT_CODE": "killed", "EXIT_STATUS": "TERM"},
+		{"SERVICE_RESULT": "success", "EXIT_CODE": "killed", "EXIT_STATUS": "HUP"},
+		{"SERVICE_RESULT": "success"},
+	} {
+		dir := stopHome(t)
+		n, _ := countSpawns(t)
+		code, out, errOut := runRS(t, nil, c)
+		if code != 0 || out != "" || errOut != "" {
+			t.Fatalf("%v: code=%d out=%q err=%q", c, code, out, errOut)
+		}
+		if n.Load() != 0 {
+			t.Fatalf("%v: a clean stop spawned %d processes", c, n.Load())
+		}
+		if _, err := os.Stat(dir); err == nil {
+			t.Fatalf("%v: a clean stop created the records dir", c)
+		}
+	}
+}
+
 func TestRecordStop_UncleanWritesRecord(t *testing.T) {
 	for _, res := range []string{"exit-code", "killed", "signal", "oom-kill", "timeout", "core-dump"} {
 		t.Run(res, func(t *testing.T) {
