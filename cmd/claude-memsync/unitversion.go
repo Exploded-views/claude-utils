@@ -335,6 +335,12 @@ func unitVersionCheck() checkResult {
 	}
 	if exe, found := currentStopHook(content); found {
 		r.Pieces = append(r.Pieces, unitPiece{"ExecStopPost", exe})
+	} else if cur, ok := currentExecStart(content); ok {
+		if e, _, parsed := parseExecStart(cur); parsed {
+			if why := exeThrowawayFn(e); why != nil {
+				r.Info = "the unit has no record-stop hook (ExecStopPost): its ExecStart executable was refused as unsafe (" + why.Error() + "), so install will not add one until that is fixed"
+			}
+		}
 	}
 	if dir, err := binLinkDirFn(); err == nil && dir != "" {
 		link := filepath.Join(dir, "claude-memsync")
@@ -368,8 +374,12 @@ func unitVersionCheck() checkResult {
 	return r
 }
 
-// reportUnitVersion prints a failed check to w and returns r.OK.
+// reportUnitVersion prints a failed check, and any info note, to w and returns
+// r.OK.
 func reportUnitVersion(w io.Writer, r checkResult) bool {
+	if r.Info != "" {
+		fmt.Fprintf(w, "info %s: %s\n", r.ID, r.Info)
+	}
 	if !r.OK {
 		fmt.Fprintf(w, "FAIL %s: %s\n", r.ID, r.Detail)
 	}

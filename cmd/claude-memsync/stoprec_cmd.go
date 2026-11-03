@@ -61,13 +61,18 @@ func (c *capped) Write(p []byte) (int, error) {
 
 func recordStopUsage(w io.Writer) {
 	fmt.Fprint(w, `usage: claude-memsync record-stop [--result R] [--exit-code C] [--exit-status S]
+                                  [--config PATH] [--routes PATH]
 
 Record an unclean stop of the service: the result and exit code the service
 manager reports, and a scrubbed tail of the journal, in a private, bounded
 record under the per-host config directory (stops/). It runs as the unit's
 ExecStopPost, which gives it SERVICE_RESULT, EXIT_CODE and EXIT_STATUS; the
-flags override them. A clean stop (result success) does nothing, whatever the
-exit code: systemd reports killed/TERM for a plain "systemctl stop".
+flags override them. A clean stop (result success) does nothing, including
+killed/TERM, which is how systemd reports a stop that lands before the daemon
+handles signals (during start-up); a success that was a kill by HUP, INT or
+PIPE is still recorded. --config and --routes name the denylists to scrub with;
+the unit passes the same ones as the daemon's ExecStart. With no config file
+every path-like token is withheld.
 
 It always exits 0 and never fails the unit; problems go to stderr.
 Lines that look like secrets are withheld and denylisted paths are redacted, but
@@ -94,6 +99,8 @@ func runRecordStop(args []string, env func(string) string, stdout, stderr io.Wri
 	result := fs.String("result", env("SERVICE_RESULT"), "")
 	exitCode := fs.String("exit-code", env("EXIT_CODE"), "")
 	exitStatus := fs.String("exit-status", env("EXIT_STATUS"), "")
+	cfgPath := fs.String("config", "", "")
+	routesFlag := fs.String("routes", "", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			recordStopUsage(stdout)
@@ -106,10 +113,12 @@ func runRecordStop(args []string, env func(string) string, stdout, stderr io.Wri
 		fmt.Fprintf(stderr, "record-stop: unexpected argument %q (-h shows its usage)\n", fs.Arg(0))
 		return 0
 	}
-	// systemd sets SERVICE_RESULT=success for every stop it deems clean,
-	// including a plain `systemctl stop` (EXIT_CODE=killed, EXIT_STATUS=TERM):
-	// the result alone decides.
-	if *result == "success" {
+	// systemd sets SERVICE_RESULT=success for every stop it deems clean. That
+	// includes killed/TERM, which is what a stop that lands before the daemon
+	// handles signals (during start-up) looks like. It also includes a death by
+	// HUP, INT or PIPE, which are real deaths here (Restart=always would loop on
+	// them silently) and stay recorded.
+	if *result == "success" && !(*exitCode == "killed" && (*exitStatus == "HUP" || *exitStatus == "INT" || *exitStatus == "PIPE")) {
 		return 0 // a clean stop: no I/O, no spawn
 	}
 	if *result == "" {
@@ -119,7 +128,11 @@ func runRecordStop(args []string, env func(string) string, stdout, stderr io.Wri
 	if env("SERVICE_RESULT") != "" {
 		source = "systemd"
 	}
-	fs.Visit(func(*flag.Flag) { source = "manual" })
+	fs.Visit(func(f *flag.Flag) { // --config and --routes are the unit's own, not a manual run
+		if f.Name == "result" || f.Name == "exit-code" || f.Name == "exit-status" {
+			source = "manual"
+		}
+	})
 
 	dir, err := stoprec.Dir()
 	if err != nil {
@@ -136,7 +149,7 @@ func runRecordStop(args []string, env func(string) string, stdout, stderr io.Wri
 	if err != nil {
 		fmt.Fprintf(stderr, "record-stop: no journal tail: %v\n", err)
 	}
-	sc := recordStopScanner(stderr)
+	sc := recordStopScanner(stderr, *cfgPath, *routesFlag)
 	kept, withheld := stoprec.ScrubTail(lines, sc)
 
 	rec := stoprec.Record{
@@ -202,13 +215,13 @@ func lastLines(out string, n int) []string {
 // when the routes or any config cannot be loaded, when a routed repo has no
 // config here, or when any denylist exists but cannot be read: nothing can
 // then be vouched for.
-func recordStopScanner(stderr io.Writer) *scrub.Scanner {
+func recordStopScanner(stderr io.Writer, cfgPath, routesFlag string) *scrub.Scanner {
 	closed := func(format string, a ...any) *scrub.Scanner {
 		fmt.Fprintf(stderr, "record-stop: "+format+"; redacting every path\n", a...)
 		return nil
 	}
 	var cfgs []config.Config
-	if path, ok, err := resolveRoutesPath(""); err != nil {
+	if path, ok, err := resolveRoutesPath(routesFlag); err != nil {
 		return closed("cannot read the routes: %v", err)
 	} else if ok {
 		set, err := loadRoutedWith(path, loadConfigHook)
@@ -222,7 +235,16 @@ func recordStopScanner(stderr io.Writer) *scrub.Scanner {
 			cfgs = append(cfgs, set.Cfgs[n])
 		}
 	} else {
-		cfg, err := loadHookConfig("")
+		// loadHookConfig would turn a missing file into the defaults, whose
+		// denylist is some other config's: with no config there is no denylist
+		// to trust.
+		if cfgPath == "" {
+			cfgPath = defaultConfigPath()
+		}
+		cfg, err := loadConfigHook(cfgPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			return closed("no config file to take a denylist from")
+		}
 		if err != nil {
 			return closed("cannot read the config: %v", err)
 		}

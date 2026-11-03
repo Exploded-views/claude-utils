@@ -291,7 +291,7 @@ func TestStart_AddsMissingStopHookThenStarts(t *testing.T) {
 	if !started {
 		t.Error("start must still start the service")
 	}
-	if got := stopLines(t, path); len(got) != 1 || !strings.HasPrefix(got[0], "ExecStopPost=-") || !strings.HasSuffix(got[0], ` "record-stop"`) {
+	if got := stopLines(t, path); len(got) != 1 || !strings.HasPrefix(got[0], "ExecStopPost=-") || !strings.HasSuffix(got[0], ` "record-stop" "--config" "/home/u/.claudesync/config.json"`) {
 		t.Errorf("hook = %q", got)
 	}
 }
@@ -459,6 +459,9 @@ func TestGeneratedUserUnit_HasStopHook(t *testing.T) {
 // ExecStart carries the unit's --config and --routes; the hook carries the
 // same ones, so record-stop scrubs with the daemon's own denylists.
 func TestStopHookWant_CarriesExecStartConfigAndRoutes(t *testing.T) {
+	old := exeThrowawayFn
+	exeThrowawayFn = func(string) error { return nil } // /opt/b is not a real install
+	t.Cleanup(func() { exeThrowawayFn = old })
 	unit := func(args ...string) string {
 		return "[Service]\n" + execStartLine("/opt/b/claude-memsync", args) + "\nRestart=always\n"
 	}
@@ -572,7 +575,7 @@ func TestHook_CustomConfigDenylistAppliesAtStop(t *testing.T) {
 	restoreUnitRoutes(t)
 	unitRoutes = ""
 	path, _ := oldConfirmed(t)
-	dir := stopHome(t) // a HOME with no ~/.claudesync/config.json
+	dir := bareStopHome(t) // a HOME with no ~/.claudesync/config.json
 	cfgDir := t.TempDir()
 	cfg := config.Defaults()
 	cfg.SyncDir = filepath.Join(cfgDir, "sync")

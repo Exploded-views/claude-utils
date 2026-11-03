@@ -640,13 +640,18 @@ Report the service state, the routing and each repo's state; takes no flags
 
 ```text
 usage: claude-memsync record-stop [--result R] [--exit-code C] [--exit-status S]
+                                  [--config PATH] [--routes PATH]
 
 Record an unclean stop of the service: the result and exit code the service
 manager reports, and a scrubbed tail of the journal, in a private, bounded
 record under the per-host config directory (stops/). It runs as the unit's
 ExecStopPost, which gives it SERVICE_RESULT, EXIT_CODE and EXIT_STATUS; the
-flags override them. A clean stop (result success) does nothing, whatever the
-exit code: systemd reports killed/TERM for a plain "systemctl stop".
+flags override them. A clean stop (result success) does nothing, including
+killed/TERM, which is how systemd reports a stop that lands before the daemon
+handles signals (during start-up); a success that was a kill by HUP, INT or
+PIPE is still recorded. --config and --routes name the denylists to scrub with;
+the unit passes the same ones as the daemon's ExecStart. With no config file
+every path-like token is withheld.
 
 It always exits 0 and never fails the unit; problems go to stderr.
 Lines that look like secrets are withheld and denylisted paths are redacted, but

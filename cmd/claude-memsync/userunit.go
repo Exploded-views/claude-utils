@@ -262,21 +262,32 @@ const (
 )
 
 // stopHookLine is the ExecStopPost line for exe, escaped and quoted the way
-// execStartLine does.
-func stopHookLine(exe string, extra ...string) string { // RED skeleton: extra is not used yet
-	return stopPostKey + stopHookDash + strings.TrimPrefix(execStartLine(exe, []string{stopHookArg}), "ExecStart=")
+// execStartLine does. extra are the arguments after record-stop: the unit's
+// own --config and --routes, so record-stop scrubs with the daemon's denylists.
+func stopHookLine(exe string, extra ...string) string {
+	return stopPostKey + stopHookDash + strings.TrimPrefix(execStartLine(exe, append([]string{stopHookArg}, extra...)), "ExecStart=")
 }
 
 // ourStopHook says whether line (no \r) is this program's hook: an ExecStopPost
-// whose command takes exactly the argument record-stop, with or without the
-// dash (a dashless one is ours too, and is put right). exe is its executable.
+// of an executable named claude-memsync* whose arguments are record-stop,
+// optionally followed by --config and --routes pairs, with or without the dash
+// (a dashless one is ours too, and is put right). Any other program that takes
+// the argument record-stop is a user's own line. exe is the executable.
 func ourStopHook(line string) (exe string, ok bool) {
 	rest, found := strings.CutPrefix(line, stopPostKey)
 	if !found {
 		return "", false
 	}
 	exe, args, parsed := parseExecCommand(strings.TrimPrefix(rest, stopHookDash))
-	if !parsed || len(args) != 1 || args[0] != stopHookArg {
+	if !parsed || len(args) == 0 || args[0] != stopHookArg || len(args)%2 != 1 {
+		return "", false
+	}
+	for i := 1; i < len(args); i += 2 {
+		if args[i] != "--config" && args[i] != "--routes" {
+			return "", false
+		}
+	}
+	if !strings.HasPrefix(filepath.Base(exe), "claude-memsync") {
 		return "", false
 	}
 	return exe, true
@@ -348,8 +359,9 @@ func currentStopHook(content string) (exe string, found bool) {
 	return "", false
 }
 
-// stopHookWant is the hook line for the build the unit's ExecStart names, so
-// the two always agree. It is "" when ExecStart is absent or unparseable, or
+// stopHookWant is the hook line for the build the unit's ExecStart names, with
+// that ExecStart's --config and --routes, so the two always agree: one build,
+// one set of arguments. It is "" when ExecStart is absent or unparseable, or
 // names an executable exeThrowawayFn refuses: a new line never names a
 // binary that could not be installed.
 func stopHookWant(content string) string {
@@ -357,11 +369,20 @@ func stopHookWant(content string) string {
 	if !found {
 		return ""
 	}
-	exe, _, parsed := parseExecStart(cur)
+	exe, args, parsed := parseExecStart(cur)
 	if !parsed || exeThrowawayFn(exe) != nil {
 		return ""
 	}
-	return stopHookLine(exe)
+	var extra []string
+	for _, flag := range []string{"--config", "--routes"} {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == flag {
+				extra = append(extra, flag, args[i+1])
+				break
+			}
+		}
+	}
+	return stopHookLine(exe, extra...)
 }
 
 // withFlag returns args with the value of flag set (replaced in place, or

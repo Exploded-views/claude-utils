@@ -25,6 +25,18 @@ func envOf(m map[string]string) func(string) string {
 // stopHome points the config dir at a temp HOME and returns the records dir.
 func stopHome(t *testing.T) string {
 	t.Helper()
+	dir := bareStopHome(t)
+	// the default config a normal host has; without one record-stop redacts
+	// every path (see bareStopHome)
+	if err := config.SaveAt(defaultConfigPath(), config.Defaults()); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// bareStopHome is stopHome with no ~/.claudesync/config.json.
+func bareStopHome(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -564,7 +576,7 @@ func TestRecordStop_DenylistOfTheLaterRepoApplies(t *testing.T) {
 }
 
 func TestRecordStop_ExplicitConfigDenylistApplies(t *testing.T) {
-	dir := stopHome(t) // no default config
+	dir := bareStopHome(t) // no default config
 	cfgDir := t.TempDir()
 	cfg := config.Defaults()
 	cfg.SyncDir = filepath.Join(cfgDir, "sync")
@@ -609,7 +621,7 @@ func TestRecordStop_RoutesFlagDenylistApplies(t *testing.T) {
 // Fail closed: with no --config and no default config file there is no
 // denylist to trust, so every path-like token goes.
 func TestRecordStop_NoConfigAnywhereRedactsEveryPath(t *testing.T) {
-	dir := stopHome(t)
+	dir := bareStopHome(t)
 	fakeJournal(t, func(context.Context, int) (string, error) {
 		return "pushed clients/acme/secret-plan.md\n", nil
 	})
@@ -624,7 +636,7 @@ func TestRecordStop_NoConfigAnywhereRedactsEveryPath(t *testing.T) {
 }
 
 func TestRecordStop_ExplicitMissingConfigRedactsEveryPath(t *testing.T) {
-	dir := stopHome(t)
+	dir := bareStopHome(t)
 	fakeJournal(t, func(context.Context, int) (string, error) { return "pushed clients/acme/x.md\n", nil })
 	_, _, errOut := runRS(t, []string{"--config", filepath.Join(t.TempDir(), "nope.json")}, uncleanEnv)
 	r, _, _ := stoprec.Latest(dir)
