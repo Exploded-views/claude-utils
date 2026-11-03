@@ -38,6 +38,7 @@ type checkResult struct {
 	OK     bool
 	Detail string
 	Pieces []unitPiece
+	Info   string // a note that is not a failure
 }
 
 // binLinkDirFn is the directory holding the bin/ symlinks; tests replace it.

@@ -83,13 +83,14 @@ func TestRecordStop_CleanStopWritesNothingAndSpawnsNothing(t *testing.T) {
 	}
 }
 
-// systemd reports SERVICE_RESULT=success with EXIT_CODE=killed and
-// EXIT_STATUS=TERM for a plain `systemctl stop` (SIGTERM is the stop signal).
-// SERVICE_RESULT=success alone is a clean stop.
-func TestRecordStop_SuccessResultIsCleanWhateverTheExitCode(t *testing.T) {
+// SERVICE_RESULT=success is a clean stop, except when the process was killed
+// by HUP, INT or PIPE: systemd calls those clean for a daemon too, but they are
+// real deaths here (Restart=always would loop on them silently). killed/TERM
+// is what a stop that lands before the daemon handles signals looks like.
+func TestRecordStop_SuccessResultIsCleanExceptHupIntPipe(t *testing.T) {
 	for _, c := range []map[string]string{
 		{"SERVICE_RESULT": "success", "EXIT_CODE": "killed", "EXIT_STATUS": "TERM"},
-		{"SERVICE_RESULT": "success", "EXIT_CODE": "killed", "EXIT_STATUS": "HUP"},
+		{"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"},
 		{"SERVICE_RESULT": "success"},
 	} {
 		dir := stopHome(t)
@@ -104,6 +105,20 @@ func TestRecordStop_SuccessResultIsCleanWhateverTheExitCode(t *testing.T) {
 		if _, err := os.Stat(dir); err == nil {
 			t.Fatalf("%v: a clean stop created the records dir", c)
 		}
+	}
+}
+
+func TestRecordStop_SuccessKilledByHupIntPipeIsRecorded(t *testing.T) {
+	for _, sig := range []string{"HUP", "INT", "PIPE"} {
+		t.Run(sig, func(t *testing.T) {
+			dir := stopHome(t)
+			fakeJournal(t, func(context.Context, int) (string, error) { return "", nil })
+			runRS(t, nil, map[string]string{"SERVICE_RESULT": "success", "EXIT_CODE": "killed", "EXIT_STATUS": sig})
+			r, ok, _ := stoprec.Latest(dir)
+			if !ok || r.ExitStatus != sig || r.Result != "success" {
+				t.Fatalf("a %s death must be recorded: %+v ok=%v", sig, r, ok)
+			}
+		})
 	}
 }
 
@@ -546,4 +561,97 @@ func TestRecordStop_DenylistOfTheLaterRepoApplies(t *testing.T) {
 	if b := recordBytes(t, filepath.Join(d, "stops")); bytes.Contains(b, []byte("zeta-only-term")) || !bytes.Contains(b, []byte("path redacted")) {
 		t.Fatalf("the later repo's term is in the record, or the scanner was not in normal mode:\n%s", b)
 	}
+}
+
+func TestRecordStop_ExplicitConfigDenylistApplies(t *testing.T) {
+	dir := stopHome(t) // no default config
+	cfgDir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.SyncDir = filepath.Join(cfgDir, "sync")
+	os.MkdirAll(cfg.SyncDir, 0o700)
+	cfgPath := filepath.Join(cfgDir, "memsync.json")
+	if err := config.SaveAt(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeDenylist(t, cfg.SyncDir, "acme-secret-plan\n")
+	fakeJournal(t, func(context.Context, int) (string, error) {
+		return "bad ref clients/acme-secret-plan/x.md in tree\n", nil
+	})
+	code, _, errOut := runRS(t, []string{"--config", cfgPath}, uncleanEnv)
+	if code != 0 || errOut != "" {
+		t.Fatalf("code=%d stderr=%q", code, errOut)
+	}
+	r, _, _ := stoprec.Latest(dir)
+	if len(r.Tail) != 1 || strings.Contains(r.Tail[0], "acme-secret-plan") || !strings.Contains(r.Tail[0], "<path redacted>") {
+		t.Fatalf("tail = %v", r.Tail)
+	}
+	if r.Source != "systemd" {
+		t.Errorf("--config does not make a stop manual: source = %q", r.Source)
+	}
+}
+
+func TestRecordStop_RoutesFlagDenylistApplies(t *testing.T) {
+	cfgs := routedHost(t, []string{"personal", "client"}, "personal", []map[string]string{{"folder": "-a", "repo": "client"}})
+	writeDenylist(t, cfgs["client"].SyncDir, "acme-merger\n")
+	routes := movedRoutes(t)
+	t.Setenv(routesEnv, "")
+	d, _ := config.Dir()
+	dir := filepath.Join(d, "stops")
+	fakeJournal(t, func(context.Context, int) (string, error) {
+		return "holding back projects/-Users-b-code-acme/memory/acme-merger.md\n", nil
+	})
+	runRS(t, []string{"--config", cfgs["personal"].Path(), "--routes", routes}, uncleanEnv)
+	if b := recordBytes(t, dir); bytes.Contains(b, []byte("acme-merger")) || !bytes.Contains(b, []byte("path redacted")) {
+		t.Fatalf("the routed repo's term is in the record:\n%s", b)
+	}
+}
+
+// Fail closed: with no --config and no default config file there is no
+// denylist to trust, so every path-like token goes.
+func TestRecordStop_NoConfigAnywhereRedactsEveryPath(t *testing.T) {
+	dir := stopHome(t)
+	fakeJournal(t, func(context.Context, int) (string, error) {
+		return "pushed clients/acme/secret-plan.md\n", nil
+	})
+	_, _, errOut := runRS(t, nil, uncleanEnv)
+	r, _, _ := stoprec.Latest(dir)
+	if len(r.Tail) != 1 || strings.Contains(r.Tail[0], "acme") || strings.Contains(r.Tail[0], "secret-plan") {
+		t.Fatalf("tail = %v", r.Tail)
+	}
+	if !strings.HasPrefix(errOut, "record-stop:") || strings.Contains(errOut, "claudesync") {
+		t.Fatalf("stderr = %q: one record-stop: note, no paths", errOut)
+	}
+}
+
+func TestRecordStop_ExplicitMissingConfigRedactsEveryPath(t *testing.T) {
+	dir := stopHome(t)
+	fakeJournal(t, func(context.Context, int) (string, error) { return "pushed clients/acme/x.md\n", nil })
+	_, _, errOut := runRS(t, []string{"--config", filepath.Join(t.TempDir(), "nope.json")}, uncleanEnv)
+	r, _, _ := stoprec.Latest(dir)
+	if len(r.Tail) != 1 || strings.Contains(r.Tail[0], "acme") {
+		t.Fatalf("tail = %v", r.Tail)
+	}
+	if !strings.HasPrefix(errOut, "record-stop:") || strings.Contains(errOut, "nope.json") {
+		t.Fatalf("stderr = %q", errOut)
+	}
+}
+
+// movedRoutes moves the routes file routedHost wrote out of every default
+// location and returns its new path, so only an explicit --routes finds it.
+func movedRoutes(t *testing.T) string {
+	t.Helper()
+	old := os.Getenv(routesEnv)
+	b, err := os.ReadFile(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "elsewhere-routes.json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(routesEnv, "")
+	return p
 }

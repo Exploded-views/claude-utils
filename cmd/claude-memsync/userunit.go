@@ -263,7 +263,7 @@ const (
 
 // stopHookLine is the ExecStopPost line for exe, escaped and quoted the way
 // execStartLine does.
-func stopHookLine(exe string) string {
+func stopHookLine(exe string, extra ...string) string { // RED skeleton: extra is not used yet
 	return stopPostKey + stopHookDash + strings.TrimPrefix(execStartLine(exe, []string{stopHookArg}), "ExecStart=")
 }
 

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MarimerLLC/claude-utils/internal/config"
 	"github.com/kardianos/service"
 )
 
@@ -172,7 +174,7 @@ func TestEnsureUserUnitTarget_AddsMissingStopHookIdempotently(t *testing.T) {
 	}
 	// ExecStart names /usr/local/bin/claude-memsync (the exeThrowawayFn seam passes it).
 	got := stopLines(t, path)
-	if len(got) != 1 || got[0] != stopHookLine("/usr/local/bin/claude-memsync") {
+	if len(got) != 1 || got[0] != stopHookLine("/usr/local/bin/claude-memsync", "--config", "/home/u/.claudesync/config.json") {
 		t.Fatalf("hook = %q", got)
 	}
 	if !strings.Contains(out.String(), "ExecStopPost") {
@@ -218,8 +220,8 @@ func TestInstallRerun_AddsMissingStopHook(t *testing.T) {
 	if installed {
 		t.Error("kardianos Install must not run over an existing unit")
 	}
-	if got := stopLines(t, path); len(got) != 1 || got[0] != stopHookLine(exe) {
-		t.Fatalf("hook = %q, want %q", got, stopHookLine(exe))
+	if got := stopLines(t, path); len(got) != 1 || got[0] != stopHookLine(exe, "--config", "/x/config.json") {
+		t.Fatalf("hook = %q, want %q", got, stopHookLine(exe, "--config", "/x/config.json"))
 	}
 	want := []string{"daemon-reload", "daemon-reload", "enable " + userUnitName}
 	if strings.Join(*calls, "|") != strings.Join(want, "|") {
@@ -232,7 +234,7 @@ func TestInstallRerun_AddsMissingStopHook(t *testing.T) {
 
 func TestInstallRerun_StaleForeignBuildHookIsRewrittenOnce(t *testing.T) {
 	path, _ := oldConfirmed(t)
-	exe := currentBuildUnit(t, path, stopHookLine("/other/build/claude-memsync"), "ExecStopPost=/bin/true")
+	exe := currentBuildUnit(t, path, stopHookLine("/other/build/claude-memsync", "--config", "/x/config.json"), "ExecStopPost=/bin/true")
 	kardianosInstall = func(service.Service) error { return nil }
 	captureStderr(t, func() {
 		if err := installTask("/x/config.json"); err != nil {
@@ -240,14 +242,14 @@ func TestInstallRerun_StaleForeignBuildHookIsRewrittenOnce(t *testing.T) {
 		}
 	})
 	got := stopLines(t, path)
-	if len(got) != 2 || got[0] != stopHookLine(exe) || got[1] != "ExecStopPost=/bin/true" {
+	if len(got) != 2 || got[0] != stopHookLine(exe, "--config", "/x/config.json") || got[1] != "ExecStopPost=/bin/true" {
 		t.Errorf("lines = %q", got)
 	}
 }
 
 func TestInstallRerun_CorrectHookIsLeftAlone(t *testing.T) {
 	path, calls := oldConfirmed(t)
-	currentBuildUnit(t, path, stopHookLine(thisExe(t)))
+	currentBuildUnit(t, path, stopHookLine(thisExe(t), "--config", "/x/config.json"))
 	installed := false
 	kardianosInstall = func(service.Service) error { installed = true; return nil }
 	if err := installTask("/x/config.json"); err != nil {
@@ -391,6 +393,12 @@ func TestGeneratedUserUnit_HasStopHook(t *testing.T) {
 		t.Skip("systemd units are Linux only")
 	}
 	bin := t.TempDir()
+	// kardianos runs `systemctl --user enable` itself: a recording fake, on a
+	// PATH that holds nothing else, so no real systemd is reached.
+	log := filepath.Join(bin, "calls.log")
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\necho \"$@\" >> '"+log+"'\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(bin, "rpm-ostree"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -433,8 +441,11 @@ func TestGeneratedUserUnit_HasStopHook(t *testing.T) {
 		t.Fatalf("want exactly one hook, got %d:\n%s", n, b)
 	}
 	got := stopLines(t, unit)
-	if len(got) != 1 || !strings.HasPrefix(got[0], "ExecStopPost=-") || !strings.HasSuffix(got[0], ` "record-stop"`) {
-		t.Errorf("hook = %q", got)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "ExecStopPost=-") || !strings.HasSuffix(got[0], ` "record-stop" "--config" "/x/config.json"`) {
+		t.Errorf("hook = %q (it carries ExecStart's --config)", got)
+	}
+	if calls, _ := os.ReadFile(log); !strings.Contains(string(calls), "enable") {
+		t.Errorf("the fake systemctl must have seen kardianos' enable: %q", calls)
 	}
 	svcPart := string(b)[strings.Index(string(b), "[Service]"):strings.Index(string(b), "[Install]")]
 	if !strings.Contains(svcPart, got[0]) {
@@ -442,5 +453,183 @@ func TestGeneratedUserUnit_HasStopHook(t *testing.T) {
 	}
 	if !targetRight(string(b)) {
 		t.Errorf("the target must still be right:\n%s", b)
+	}
+}
+
+// ExecStart carries the unit's --config and --routes; the hook carries the
+// same ones, so record-stop scrubs with the daemon's own denylists.
+func TestStopHookWant_CarriesExecStartConfigAndRoutes(t *testing.T) {
+	unit := func(args ...string) string {
+		return "[Service]\n" + execStartLine("/opt/b/claude-memsync", args) + "\nRestart=always\n"
+	}
+	for name, c := range map[string]struct {
+		unit, want string
+	}{
+		"config only":    {unit("run", "--config", "/c/a.json"), stopHookLine("/opt/b/claude-memsync", "--config", "/c/a.json")},
+		"config, routes": {unit("run", "--config", "/c/a.json", "--routes", "/r/r.json"), stopHookLine("/opt/b/claude-memsync", "--config", "/c/a.json", "--routes", "/r/r.json")},
+		"a space":        {unit("run", "--config", "/c d/a.json"), stopHookLine("/opt/b/claude-memsync", "--config", "/c d/a.json")},
+		"no arguments":   {unit("run"), stopHookLine("/opt/b/claude-memsync")},
+	} {
+		if got := stopHookWant(c.unit); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+	if got := stopHookLine("/opt/b/claude-memsync", "--config", "/c d/a.json"); got != `ExecStopPost=-/opt/b/claude-memsync "record-stop" "--config" "/c d/a.json"` {
+		t.Errorf("the arguments are quoted like ExecStart's: %q", got)
+	}
+}
+
+func TestSetStopHook_RewritesAHookWithOtherArguments(t *testing.T) {
+	want := stopHookLine("/opt/b/claude-memsync", "--config", "/new.json")
+	old := stopHookLine("/opt/b/claude-memsync", "--config", "/old.json")
+	in := strings.Replace(brokenUnit, "Restart=always", old+"\nRestart=always", 1)
+	got, changed := setStopHook(in, want)
+	if !changed || strings.Contains(got, "/old.json") || strings.Count(got, "record-stop") != 1 {
+		t.Errorf("a hook with another --config is ours and must be rewritten once: %q", got)
+	}
+	bare := strings.Replace(brokenUnit, "Restart=always", stopHookLine("/opt/b/claude-memsync")+"\nRestart=always", 1)
+	if got, changed := setStopHook(bare, want); !changed || strings.Count(got, "record-stop") != 1 {
+		t.Errorf("an argument-less hook of an older release must gain the arguments: %q", got)
+	}
+}
+
+// A user's own ExecStopPost that happens to take "record-stop" is not ours.
+func TestSetStopHook_ForeignProgramWithRecordStopArgIsLeftAlone(t *testing.T) {
+	want := stopHookLine("/opt/b/claude-memsync")
+	foreign := `ExecStopPost=/home/u/bin/notify "record-stop"`
+	in := strings.Replace(brokenUnit, "Restart=always", foreign+"\nRestart=always", 1)
+	got, changed := setStopHook(in, want)
+	if !changed || !strings.Contains(got, foreign+"\n") || strings.Count(got, "record-stop") != 2 {
+		t.Errorf("the foreign line stays and ours is added next to it:\n%s", got)
+	}
+	if again, changed := setStopHook(got, want); changed || again != got {
+		t.Error("idempotent")
+	}
+	if _, found := currentStopHook(in); found {
+		t.Error("doctor must not take a foreign program for our hook")
+	}
+}
+
+func TestInstall_MovesTheStopHookWithConditionAndExecStart(t *testing.T) {
+	lib, bin := buildDirs(t)
+	path := unitFor(t, lib["build-one"], lib["build-two"])
+	b := readFile(t, path)
+	b = strings.Replace(b, "\nRestart=always", "\n"+stopHookLine(lib["build-two"])+"\nRestart=always", 1)
+	if err := os.WriteFile(path, []byte(b), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(lib["build-three"], filepath.Join(bin, "claude-memsync")); err != nil {
+		t.Fatal(err)
+	}
+	kardianosInstall = func(service.Service) error { return nil }
+	exe := newBuild(t, lib)
+	captureStderr(t, func() {
+		if err := installTask(""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	got, found := currentStopHook(readFile(t, path))
+	if !found || real(t, got) != real(t, exe) {
+		t.Errorf("hook = %q (found %v), want the new build %s", got, found, exe)
+	}
+	if n := len(stopLines(t, path)); n != 1 {
+		t.Errorf("%d hook lines", n)
+	}
+	if r := unitVersionCheck(); !r.OK {
+		t.Errorf("the pieces must agree after an install:\n%s", r.Detail)
+	}
+}
+
+func TestUnitVersionCheck_SaysWhenTheHookIsMissingBecauseTheExeWasRefused(t *testing.T) {
+	lib, bin := buildDirs(t)
+	one := lib["build-one"]
+	unitFor(t, one, one)
+	if err := os.Symlink(one, filepath.Join(bin, "claude-memsync")); err != nil {
+		t.Fatal(err)
+	}
+	exeThrowawayFn = func(string) error { return errors.New("group-writable") }
+	r := unitVersionCheck()
+	if !r.OK {
+		t.Fatalf("a missing hook is not a mismatch:\n%s", r.Detail)
+	}
+	if !strings.Contains(r.Info, "record-stop") || !strings.Contains(r.Info, "unsafe") {
+		t.Errorf("info = %q", r.Info)
+	}
+	var w bytes.Buffer
+	if !reportUnitVersion(&w, r) || !strings.Contains(w.String(), "info unit-version") {
+		t.Errorf("the report must print the info line and still pass: %q", w.String())
+	}
+	exeThrowawayFn = func(string) error { return nil }
+	if r := unitVersionCheck(); r.Info != "" {
+		t.Errorf("no info when the hook could be added: %q", r.Info)
+	}
+}
+
+// The reviewer's scenario: a non-default --config with a denylist and no
+// default config. The hook the install wrote, run as systemd runs it, must
+// scrub with that denylist.
+func TestHook_CustomConfigDenylistAppliesAtStop(t *testing.T) {
+	restoreUnitRoutes(t)
+	unitRoutes = ""
+	path, _ := oldConfirmed(t)
+	dir := stopHome(t) // a HOME with no ~/.claudesync/config.json
+	cfgDir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.SyncDir = filepath.Join(cfgDir, "sync")
+	os.MkdirAll(cfg.SyncDir, 0o700)
+	cfgPath := filepath.Join(cfgDir, "memsync.json")
+	if err := config.SaveAt(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeDenylist(t, cfg.SyncDir, "acme-secret-plan\n")
+	oc, or := installCfgExplicit, installRoutesExplicit
+	installCfgExplicit, installRoutesExplicit = true, false
+	t.Cleanup(func() { installCfgExplicit, installRoutesExplicit = oc, or })
+	kardianosInstall = func(service.Service) error { return nil }
+	captureStderr(t, func() {
+		if err := installTask(cfgPath); err != nil {
+			t.Fatal(err)
+		}
+	})
+	runHookLine(t, path, "bad ref clients/acme-secret-plan/x.md in tree\n")
+	if b := recordBytes(t, dir); bytes.Contains(b, []byte("acme-secret-plan")) || !bytes.Contains(b, []byte("path redacted")) {
+		t.Fatalf("the denylisted term is in the record:\n%s", b)
+	}
+}
+
+// Routes set through the environment at install end up in ExecStart's
+// --routes; the hook runs without that variable and must still find them.
+func TestHook_RoutesFromTheUnitApplyAtStop(t *testing.T) {
+	restoreUnitRoutes(t)
+	cfgs := routedHost(t, []string{"personal", "client"}, "personal", []map[string]string{{"folder": "-a", "repo": "client"}})
+	writeDenylist(t, cfgs["client"].SyncDir, "acme-merger\n")
+	routes := movedRoutes(t)
+	d, _ := config.Dir()
+	dir := filepath.Join(d, "stops")
+	path, _ := liveUnit(t, execStartLine("/usr/local/bin/claude-memsync", []string{"run", "--config", cfgs["personal"].Path(), "--routes", routes}))
+	kardianosInstall = func(service.Service) error { return nil }
+	captureStderr(t, func() { _ = startTask() })
+	t.Setenv(routesEnv, "")
+	runHookLine(t, path, "scrub: holding back projects/-Users-b-code-acme/memory/acme-merger.md\n")
+	if b := recordBytes(t, dir); bytes.Contains(b, []byte("acme-merger")) || !bytes.Contains(b, []byte("path redacted")) {
+		t.Fatalf("the routed repo's denylisted term is in the record:\n%s", b)
+	}
+}
+
+// runHookLine runs the unit's record-stop hook the way systemd does: its argv,
+// the unclean-stop environment, a fake journal.
+func runHookLine(t *testing.T, unit, journal string) {
+	t.Helper()
+	lines := stopLines(t, unit)
+	if len(lines) != 1 {
+		t.Fatalf("want one hook line, got %q", lines)
+	}
+	exe, args, ok := parseExecCommand(strings.TrimPrefix(lines[0], "ExecStopPost=-"))
+	if !ok || exe == "" || len(args) == 0 || args[0] != "record-stop" {
+		t.Fatalf("cannot parse the hook %q", lines[0])
+	}
+	fakeJournal(t, func(context.Context, int) (string, error) { return journal, nil })
+	if code, _, _ := runRS(t, args[1:], uncleanEnv); code != 0 {
+		t.Fatalf("exit %d", code)
 	}
 }
