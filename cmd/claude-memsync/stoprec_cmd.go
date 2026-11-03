@@ -66,7 +66,8 @@ Record an unclean stop of the service: the result and exit code the service
 manager reports, and a scrubbed tail of the journal, in a private, bounded
 record under the per-host config directory (stops/). It runs as the unit's
 ExecStopPost, which gives it SERVICE_RESULT, EXIT_CODE and EXIT_STATUS; the
-flags override them. A clean stop (success, exited, 0) does nothing.
+flags override them. A clean stop (result success) does nothing, whatever the
+exit code: systemd reports killed/TERM for a plain "systemctl stop".
 
 It always exits 0 and never fails the unit; problems go to stderr.
 Lines that look like secrets are withheld and denylisted paths are redacted, but
@@ -105,7 +106,10 @@ func runRecordStop(args []string, env func(string) string, stdout, stderr io.Wri
 		fmt.Fprintf(stderr, "record-stop: unexpected argument %q (-h shows its usage)\n", fs.Arg(0))
 		return 0
 	}
-	if *result == "success" && *exitCode == "exited" && *exitStatus == "0" {
+	// systemd sets SERVICE_RESULT=success for every stop it deems clean,
+	// including a plain `systemctl stop` (EXIT_CODE=killed, EXIT_STATUS=TERM):
+	// the result alone decides.
+	if *result == "success" {
 		return 0 // a clean stop: no I/O, no spawn
 	}
 	if *result == "" {

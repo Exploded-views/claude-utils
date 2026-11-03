@@ -645,7 +645,8 @@ Record an unclean stop of the service: the result and exit code the service
 manager reports, and a scrubbed tail of the journal, in a private, bounded
 record under the per-host config directory (stops/). It runs as the unit's
 ExecStopPost, which gives it SERVICE_RESULT, EXIT_CODE and EXIT_STATUS; the
-flags override them. A clean stop (success, exited, 0) does nothing.
+flags override them. A clean stop (result success) does nothing, whatever the
+exit code: systemd reports killed/TERM for a plain "systemctl stop".
 
 It always exits 0 and never fails the unit; problems go to stderr.
 Lines that look like secrets are withheld and denylisted paths are redacted, but
