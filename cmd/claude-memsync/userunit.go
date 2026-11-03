@@ -224,6 +224,11 @@ func parseExecStart(line string) (exe string, args []string, ok bool) {
 	if !found {
 		return "", nil, false
 	}
+	return parseExecCommand(rest)
+}
+
+// parseExecCommand is parseExecStart for the text after the "Key=".
+func parseExecCommand(rest string) (exe string, args []string, ok bool) {
 	exe, rest, _ = strings.Cut(rest, " ")
 	exe = strings.ReplaceAll(exe, `\x20`, " ")
 	for rest != "" {
@@ -245,6 +250,118 @@ func parseExecStart(line string) (exe string, args []string, ok bool) {
 		rest = strings.TrimPrefix(rest[i+1:], " ")
 	}
 	return exe, args, true
+}
+
+// The ExecStopPost hook: when the service stops, systemd runs
+// `claude-memsync record-stop`, which records an unclean stop. The leading "-"
+// makes systemd ignore the hook's exit status, so it can never fail the unit.
+const (
+	stopPostKey  = "ExecStopPost="
+	stopHookArg  = "record-stop"
+	stopHookDash = "-"
+)
+
+// stopHookLine is the ExecStopPost line for exe, escaped and quoted the way
+// execStartLine does.
+func stopHookLine(exe string) string {
+	return stopPostKey + stopHookDash + strings.TrimPrefix(execStartLine(exe, []string{stopHookArg}), "ExecStart=")
+}
+
+// ourStopHook says whether line (no \r) is this program's hook: an ExecStopPost
+// whose command takes exactly the argument record-stop, with or without the
+// dash (a dashless one is ours too, and is put right). exe is its executable.
+func ourStopHook(line string) (exe string, ok bool) {
+	rest, found := strings.CutPrefix(line, stopPostKey)
+	if !found {
+		return "", false
+	}
+	exe, args, parsed := parseExecCommand(strings.TrimPrefix(rest, stopHookDash))
+	if !parsed || len(args) != 1 || args[0] != stopHookArg {
+		return "", false
+	}
+	return exe, true
+}
+
+// serviceLines are the indexes of the lines inside the [Service] section.
+func serviceLines(lines []string) []int {
+	var idx []int
+	in := false
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+			in = t == "[Service]"
+			continue
+		}
+		if in {
+			idx = append(idx, i)
+		}
+	}
+	return idx
+}
+
+// setStopHook makes the [Service] section hold exactly one of our ExecStopPost
+// lines, equal to want. A foreign ExecStopPost is never touched. A missing
+// line is inserted right after ExecStart (a unit with no ExecStart in
+// [Service] is left alone); a stale one is rewritten in place; extra copies
+// are removed. changed is false when the unit already has it, so a repair is
+// idempotent.
+func setStopHook(content, want string) (string, bool) {
+	lines := strings.Split(content, "\n")
+	var ours []int
+	for _, i := range serviceLines(lines) {
+		if _, ok := ourStopHook(strings.TrimSuffix(lines[i], "\r")); ok {
+			ours = append(ours, i)
+		}
+	}
+	if len(ours) == 0 {
+		i := serviceExecIndex(lines)
+		if i < 0 {
+			return content, false
+		}
+		line := want
+		if strings.HasSuffix(lines[i], "\r") {
+			line += "\r"
+		}
+		lines = slices.Insert(lines, i+1, line)
+		return strings.Join(lines, "\n"), true
+	}
+	changed := false
+	if cur := strings.TrimSuffix(lines[ours[0]], "\r"); cur != want {
+		lines[ours[0]] = want + lines[ours[0]][len(cur):]
+		changed = true
+	}
+	for k := len(ours) - 1; k >= 1; k-- {
+		lines = slices.Delete(lines, ours[k], ours[k]+1)
+		changed = true
+	}
+	return strings.Join(lines, "\n"), changed
+}
+
+// currentStopHook is the exe named by our ExecStopPost line in [Service].
+func currentStopHook(content string) (exe string, found bool) {
+	lines := strings.Split(content, "\n")
+	for _, i := range serviceLines(lines) {
+		if e, ok := ourStopHook(strings.TrimSuffix(lines[i], "\r")); ok {
+			return e, true
+		}
+	}
+	return "", false
+}
+
+// stopHookWant is the hook line for the build the unit's ExecStart names, so
+// the two always agree. It is "" when ExecStart is absent or unparseable, or
+// names an executable exeThrowawayFn refuses: a new line never names a
+// binary that could not be installed.
+func stopHookWant(content string) string {
+	cur, found := currentExecStart(content)
+	if !found {
+		return ""
+	}
+	exe, _, parsed := parseExecStart(cur)
+	if !parsed || exeThrowawayFn(exe) != nil {
+		return ""
+	}
+	return stopHookLine(exe)
 }
 
 // withFlag returns args with the value of flag set (replaced in place, or
@@ -300,7 +417,13 @@ func repairUserUnitTo(w io.Writer, wantExec, wantExe string) error {
 	if wantExe != "" {
 		fixed, condChanged = setCondition(fixed, wantExe)
 	}
-	if !execChanged && !condChanged && autostartConfirmed(path, content) {
+	// The hook follows the ExecStart that results, so Condition, ExecStart and
+	// ExecStopPost name one build.
+	stopChanged := false
+	if hook := stopHookWant(fixed); hook != "" {
+		fixed, stopChanged = setStopHook(fixed, hook)
+	}
+	if !execChanged && !condChanged && !stopChanged && autostartConfirmed(path, content) {
 		return nil
 	}
 	if !targetRight(fixed) {
@@ -338,12 +461,16 @@ func repairUserUnitTo(w io.Writer, wantExec, wantExe string) error {
 	}
 	if targetChanged {
 		fmt.Fprintf(w, "fixed autostart: %s is now WantedBy=default.target (was multi-user.target, which a user manager never reaches); reloaded and re-enabled\n", userUnitName)
-	} else if !execChanged && !condChanged {
+	} else if !execChanged && !condChanged && !stopChanged {
 		fmt.Fprintf(w, "re-enabled %s: it said default.target but was not linked into %s.wants\n", userUnitName, userTarget)
 	}
 	if condChanged {
 		old, _ := currentCondition(content)
 		fmt.Fprintf(w, "updated the unit's %s%s (was %s)\n", conditionKey, wantExe, old)
+	}
+	if stopChanged {
+		exe, _ := currentStopHook(fixed)
+		fmt.Fprintf(w, "updated the unit's ExecStopPost (the record-stop hook, which never fails the unit): %s\n", exe)
 	}
 	if execChanged {
 		old, _ := currentExecStart(content)

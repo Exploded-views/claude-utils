@@ -140,8 +140,9 @@ func TestInstall_FixesAnExistingWrongTargetUnit(t *testing.T) {
 	if strings.Join(*calls, "|") != strings.Join(want, "|") {
 		t.Errorf("systemctl calls = %v, want %v", *calls, want)
 	}
-	if n := strings.Count(strings.TrimSpace(out.String()), "\n"); n != 0 || !strings.Contains(out.String(), "default.target") {
-		t.Errorf("want one line naming default.target, got %q", out.String())
+	// the target fix, and the record-stop hook an old unit lacks
+	if n := strings.Count(strings.TrimSpace(out.String()), "\n"); n != 1 || !strings.Contains(out.String(), "default.target") || !strings.Contains(out.String(), "ExecStopPost") {
+		t.Errorf("want a line naming default.target and one naming ExecStopPost, got %q", out.String())
 	}
 }
 

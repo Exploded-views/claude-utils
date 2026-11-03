@@ -90,7 +90,15 @@ func installTask(configPath string) error {
 		}
 		_, changed := setExecStart(content, want)
 		_, condChanged := setCondition(content, exe)
-		if (want != "" && changed) || condChanged || userUnitIsWrong() {
+		after := content
+		if want != "" {
+			after, _ = setExecStart(content, want)
+		}
+		stopChanged := false
+		if hook := stopHookWant(after); hook != "" {
+			_, stopChanged = setStopHook(content, hook)
+		}
+		if (want != "" && changed) || condChanged || stopChanged || userUnitIsWrong() {
 			return repairUserUnitTo(os.Stderr, want, exe)
 		}
 	}
