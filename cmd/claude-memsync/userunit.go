@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -269,7 +270,8 @@ func stopHookLine(exe string, extra ...string) string {
 }
 
 // ourStopHook says whether line (no \r) is this program's hook: an ExecStopPost
-// of an executable named claude-memsync* whose arguments are record-stop,
+// of an executable named exactly claude-memsync (or claude-memsync.test, which
+// go test builds) whose arguments are record-stop,
 // optionally followed by --config and --routes pairs, with or without the dash
 // (a dashless one is ours too, and is put right). Any other program that takes
 // the argument record-stop is a user's own line. exe is the executable.
@@ -287,7 +289,7 @@ func ourStopHook(line string) (exe string, ok bool) {
 			return "", false
 		}
 	}
-	if !strings.HasPrefix(filepath.Base(exe), "claude-memsync") {
+	if b := filepath.Base(exe); b != "claude-memsync" && b != "claude-memsync.test" {
 		return "", false
 	}
 	return exe, true
@@ -361,26 +363,40 @@ func currentStopHook(content string) (exe string, found bool) {
 
 // stopHookWant is the hook line for the build the unit's ExecStart names, with
 // that ExecStart's --config and --routes, so the two always agree: one build,
-// one set of arguments. It is "" when ExecStart is absent or unparseable, or
-// names an executable exeThrowawayFn refuses: a new line never names a
-// binary that could not be installed.
+// one set of arguments. Those two are read the way `run` reads them (a FlagSet
+// over the arguments after the run subcommand): the last occurrence wins and
+// --flag value, --flag=value and the single-dash forms all count; the hook gets
+// the canonical `--config v` / `--routes v` pairs. It is "" when ExecStart is
+// absent or unparseable, does not start with run, holds an argument run would
+// reject (a flag with no value, an unknown flag), or names an executable
+// exeThrowawayFn refuses: a new line never names a binary that could not be
+// installed, and a shape that cannot be mirrored gets no hook, not a guess.
 func stopHookWant(content string) string {
 	cur, found := currentExecStart(content)
 	if !found {
 		return ""
 	}
 	exe, args, parsed := parseExecStart(cur)
-	if !parsed || exeThrowawayFn(exe) != nil {
+	if !parsed || exeThrowawayFn(exe) != nil || len(args) == 0 || args[0] != "run" {
+		return ""
+	}
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	cfg := fs.String("config", "", "")
+	routes := fs.String("routes", "", "")
+	// The other flags of `run` (run.go), so that they parse as it does.
+	for _, b := range []string{"ignore-foreign-writers", "quiet-window", "skip-quiet-window"} {
+		fs.Bool(b, false, "")
+	}
+	if fs.Parse(args[1:]) != nil {
 		return ""
 	}
 	var extra []string
-	for _, flag := range []string{"--config", "--routes"} {
-		for i := 0; i+1 < len(args); i++ {
-			if args[i] == flag {
-				extra = append(extra, flag, args[i+1])
-				break
-			}
-		}
+	if *cfg != "" {
+		extra = append(extra, "--config", *cfg)
+	}
+	if *routes != "" {
+		extra = append(extra, "--routes", *routes)
 	}
 	return stopHookLine(exe, extra...)
 }
