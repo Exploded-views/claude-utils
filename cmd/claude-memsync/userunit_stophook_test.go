@@ -636,3 +636,51 @@ func runHookLine(t *testing.T, unit, journal string) {
 		t.Fatalf("exit %d", code)
 	}
 }
+
+// Only an executable named exactly claude-memsync (or the test binary) is ours:
+// a user's claude-memsync-helper or claude-memsync.sh taking record-stop is not.
+func TestOurStopHook_ExactExeBasename(t *testing.T) {
+	for name, c := range map[string]struct {
+		line string
+		ours bool
+	}{
+		"claude-memsync":        {`ExecStopPost=-/opt/b/claude-memsync "record-stop"`, true},
+		"claude-memsync.test":   {`ExecStopPost=-/tmp/x/claude-memsync.test "record-stop"`, true},
+		"claude-memsync-helper": {`ExecStopPost=-/home/u/bin/claude-memsync-helper "record-stop"`, false},
+		"claude-memsync.sh":     {`ExecStopPost=/home/u/bin/claude-memsync.sh "record-stop"`, false},
+	} {
+		if _, ok := ourStopHook(c.line); ok != c.ours {
+			t.Errorf("%s: ours = %v, want %v", name, ok, c.ours)
+		}
+	}
+}
+
+// stopHookWant reads --config and --routes the way `run` does (flag package,
+// after the run subcommand): the last occurrence wins, and the --flag=value
+// and single-dash forms count. A shape it cannot mirror gets no hook.
+func TestStopHookWant_MirrorsRunFlagParsing(t *testing.T) {
+	old := exeThrowawayFn
+	exeThrowawayFn = func(string) error { return nil }
+	t.Cleanup(func() { exeThrowawayFn = old })
+	const exe = "/opt/b/claude-memsync"
+	unit := func(args ...string) string {
+		return "[Service]\n" + execStartLine(exe, args) + "\nRestart=always\n"
+	}
+	for name, c := range map[string]struct {
+		unit, want string
+	}{
+		"duplicate config, last wins": {unit("run", "--config", "/a", "--config", "/b"), stopHookLine(exe, "--config", "/b")},
+		"equals form":                 {unit("run", "--config=/x"), stopHookLine(exe, "--config", "/x")},
+		"single dash":                 {unit("run", "-config", "/x"), stopHookLine(exe, "--config", "/x")},
+		"single dash equals":          {unit("run", "-config=/x"), stopHookLine(exe, "--config", "/x")},
+		"routes equals":               {unit("run", "--config", "/c", "--routes=/y"), stopHookLine(exe, "--config", "/c", "--routes", "/y")},
+		"duplicate routes mixed":      {unit("run", "--routes", "/a", "-routes=/y"), stopHookLine(exe, "--routes", "/y")},
+		"bool flag between":           {unit("run", "--skip-quiet-window", "--config", "/c"), stopHookLine(exe, "--config", "/c")},
+		"trailing config, no value":   {unit("run", "--routes", "/r", "--config"), ""},
+		"unknown flag":                {unit("run", "--nope", "--config", "/c"), ""},
+	} {
+		if got := stopHookWant(c.unit); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
