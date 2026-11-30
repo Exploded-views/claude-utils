@@ -75,14 +75,27 @@ func runHeldBackLiveness(t *testing.T, c livenessCase) {
 	// 3. No conflict state.
 	f.requireNoConflictState(err)
 
-	// 2. A later clean local note reaches origin.
 	f.editLocal("later.md", "clean\n")
 	err2 := f.loop.flush(f.repo, f.roots, true)
-	if !f.originHas("later.md") {
-		t.Errorf("clean later.md never reached origin while %s is held back (flush err: %v)", note, err2)
-	}
-	if c.withLocalCmt && !f.originHas("clean.md") {
-		t.Errorf("clean.md (committed locally) never reached origin (flush err: %v)", err2)
+	if c.requireDeny {
+		// 2. The require-denylist block is a deliberate whole-repo hold (fail
+		// closed), unlike a per-note hold: nothing is committed until a denylist
+		// exists, and the held record says so.
+		if f.originHas("later.md") {
+			t.Errorf("later.md reached origin although requireDenylist blocks every commit (flush err: %v)", err2)
+		}
+		rec, _ := os.ReadFile(filepath.Join(f.loop.Cfg.SyncDir, filepath.FromSlash(heldRecordRel)))
+		if !strings.Contains(string(rec), heldBlocked) {
+			t.Errorf("held-back record lacks the %s marker: %q", heldBlocked, string(rec))
+		}
+	} else {
+		// 2. A later clean local note reaches origin.
+		if !f.originHas("later.md") {
+			t.Errorf("clean later.md never reached origin while %s is held back (flush err: %v)", note, err2)
+		}
+		if c.withLocalCmt && !f.originHas("clean.md") {
+			t.Errorf("clean.md (committed locally) never reached origin (flush err: %v)", err2)
+		}
 	}
 	f.requireNoConflictState(err2)
 
