@@ -2,6 +2,7 @@ package sync
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,6 +52,34 @@ type livenessCase struct {
 	withLocalCmt bool
 }
 
+// peerLine is the line the peer's edit adds in the "changed upstream" cases.
+const peerLine = "beta edited on peer"
+
+// originGit runs git against the bare origin directly, not the clone's
+// remote-tracking ref, so "reached origin" means the push landed.
+func (f *pullFixture) originGit(args ...string) string {
+	f.t.Helper()
+	out, _ := exec.Command("git", append([]string{"--git-dir", f.origin}, args...)...).Output()
+	return string(out)
+}
+
+// originHasFile reports whether the bare origin's main has the file (a name
+// under projects/p1/memory/).
+func (f *pullFixture) originHasFile(name string) bool {
+	return strings.Contains("\n"+f.originGit("ls-tree", "-r", "--name-only", "main"), "\nprojects/p1/memory/"+name+"\n")
+}
+
+func (f *pullFixture) originShowFile(name string) string {
+	return f.originGit("show", "main:projects/p1/memory/"+name)
+}
+
+func (f *pullFixture) requireFlushOK(which string, err error) {
+	f.t.Helper()
+	if err != nil {
+		f.t.Errorf("%s flush returned an error: %s", which, redact(err.Error()))
+	}
+}
+
 func runHeldBackLiveness(t *testing.T, c livenessCase) {
 	f := newPullFixture(t, c.seed)
 	f.loop.Cfg.RequireDenylist = c.requireDeny
@@ -66,6 +95,13 @@ func runHeldBackLiveness(t *testing.T, c livenessCase) {
 
 	err := f.loop.flush(f.repo, f.roots, true)
 	f.requirePreserved(note, c.localHeld, err)
+	f.requireFlushOK("first", err)
+
+	// Positive control: the held-back record names the note, so the check after
+	// the release is not vacuous. (requireDenylist writes the blocked marker.)
+	if !c.requireDeny && !f.heldRecordLists(note) {
+		t.Errorf("held-back record does not list %s after the flush that held it back", note)
+	}
 
 	// 1. The peer's unrelated note reaches the Claude tree.
 	if got, ok := f.claudeCopy("peer-new.md"); !ok || got != "unrelated peer note\n" {
@@ -77,11 +113,12 @@ func runHeldBackLiveness(t *testing.T, c livenessCase) {
 
 	f.editLocal("later.md", "clean\n")
 	err2 := f.loop.flush(f.repo, f.roots, true)
+	f.requireFlushOK("second", err2)
 	if c.requireDeny {
 		// 2. The require-denylist block is a deliberate whole-repo hold (fail
 		// closed), unlike a per-note hold: nothing is committed until a denylist
 		// exists, and the held record says so.
-		if f.originHas("later.md") {
+		if f.originHasFile("later.md") {
 			t.Errorf("later.md reached origin although requireDenylist blocks every commit (flush err: %v)", err2)
 		}
 		rec, _ := os.ReadFile(filepath.Join(f.loop.Cfg.SyncDir, filepath.FromSlash(heldRecordRel)))
@@ -90,10 +127,10 @@ func runHeldBackLiveness(t *testing.T, c livenessCase) {
 		}
 	} else {
 		// 2. A later clean local note reaches origin.
-		if !f.originHas("later.md") {
+		if !f.originHasFile("later.md") {
 			t.Errorf("clean later.md never reached origin while %s is held back (flush err: %v)", note, err2)
 		}
-		if c.withLocalCmt && !f.originHas("clean.md") {
+		if c.withLocalCmt && !f.originHasFile("clean.md") {
 			t.Errorf("clean.md (committed locally) never reached origin (flush err: %v)", err2)
 		}
 	}
@@ -105,22 +142,26 @@ func runHeldBackLiveness(t *testing.T, c livenessCase) {
 	}
 	f.editLocal(note, c.localClean)
 	err3 := f.loop.flush(f.repo, f.roots, true)
+	f.requireFlushOK("third", err3)
 	f.requireNoConflictState(err3)
-	out, _ := f.repo.Run("show", "origin/main:projects/p1/memory/"+note)
-	released := strings.Contains(out, c.localClean)
-	if !released && c.peerContent != "" {
-		backups, _ := filepath.Glob(filepath.Join(f.roots.Mirror, "p1", "memory", note+".from-remote-*"))
-		for _, b := range backups {
-			if cb, e := os.ReadFile(b); e == nil && strings.Contains(string(cb), strings.TrimSpace(strings.Split(c.peerContent, "\n")[1])) {
-				released = true
-			}
-		}
-	}
-	if !released {
-		t.Errorf("fixed note never released to origin (flush err: %v); origin has %q", err3, redact(out))
+	if out := f.originShowFile(note); !strings.Contains(out, c.localClean) {
+		t.Errorf("fixed note never reached origin (flush err: %v); origin has %q", err3, redact(out))
 	}
 	if f.heldRecordLists(note) {
 		t.Errorf("held-back record still lists %s after it was fixed", note)
+	}
+	// Separately: the peer's edit must survive somewhere, in HEAD or in a backup.
+	if c.peerContent != "" {
+		kept := strings.Contains(mustGit(t, f.repo, "show", "HEAD:projects/p1/memory/"+note), peerLine)
+		backups, _ := filepath.Glob(filepath.Join(f.roots.Mirror, "p1", "memory", note+".from-remote-*"))
+		for _, bk := range backups {
+			if cb, e := os.ReadFile(bk); e == nil && strings.Contains(string(cb), peerLine) {
+				kept = true
+			}
+		}
+		if !kept {
+			t.Errorf("peer's edit was lost: not in HEAD and no .from-remote backup")
+		}
 	}
 }
 
