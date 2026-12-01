@@ -1138,7 +1138,9 @@ document.
   binary, never from a sync repo, a remote or the host: no paths, host labels,
   repo names, remote text, keys or tokens are ever printed.
 - Checks that were not made are absent, never `pass`: the host checks need the
-  repo check to pass and the host registry to be readable.
+  repo check to pass and the host registry to be readable. `service-autostart`
+  and `unit-version` are absent off Linux or when no unit is installed
+  (`unit-version` is also absent when the unit cannot be read).
 
 | id | result | what it checks | fix |
 | --- | --- | --- | --- |
