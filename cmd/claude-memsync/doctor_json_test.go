@@ -1,3 +1,8 @@
+//go:build !windows
+
+// The doctor --json tests drive the systemd user-unit checks through unitEnv, which is a
+// non-Windows test helper (userunit_test.go); the unit checks themselves are Linux-only.
+
 package main
 
 import (
