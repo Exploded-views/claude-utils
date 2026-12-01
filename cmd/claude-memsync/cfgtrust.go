@@ -98,6 +98,8 @@ func sanitizeCfg(cfg config.Config) config.Config {
 			k.clear(&cfg)
 		}
 	}
+	cfg.IgnoredKeys = append(slices.Clone(cfg.IgnoredKeys), keys...)
+	cfg.IgnoredWhy = err.Error()
 	return cfg
 }
 
