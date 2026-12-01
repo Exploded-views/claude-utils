@@ -124,8 +124,11 @@ case "$*" in
     exit 0 ;;
 esac
 if [ "${STUB_OLD_TIMER:-0}" = 1 ]; then echo enabled; exit 0; fi
-# the stub service manager (see memsync-wrap): is-active and is-enabled answer from $STUB_DIR/svc.state
-if [ -e "$STUB_DIR/svc.state" ]; then
+# the stub service manager (see memsync-wrap): is-active and is-enabled answer from $STUB_DIR/svc.state,
+# but only for claude-memsync's own unit; any other unit (the old memsync.timer/.service that init treats as
+# a foreign writer) stays inactive, as on a clean host
+case "$*" in *claude-memsync*) svc_unit=1 ;; *) svc_unit=0 ;; esac
+if [ "$svc_unit" = 1 ] && [ -e "$STUB_DIR/svc.state" ]; then
   st="$(cat "$STUB_DIR/svc.state")"
   case "$*" in
     *is-active*) if [ "$st" = running ]; then echo active; exit 0; fi; echo inactive; exit 3 ;;
