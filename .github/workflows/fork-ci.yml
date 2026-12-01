@@ -201,21 +201,16 @@ jobs:
           bash scripts/lint-blobs.sh --range "$base"
 
   bootstrap-harness:
-    name: scripts/bootstrap_test.sh (${{ matrix.os }})
+    # The name is a required check on integ/next: keep it exactly.
+    name: scripts/bootstrap_test.sh
     if: github.repository_owner != 'MarimerLLC'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     # The harness (about 560 checks, with daemon, upgrade and unit sections)
     # takes about 44 minutes on ubuntu-latest; 60 is interim. A wall-time budget
-    # and sharding replace it (issue #7). The macOS leg runs it too: the stub
-    # launchctl, the canary and the restart cases only mean something where the
-    # real binary asks launchd (never reachable from a developer's Mac).
+    # and sharding replace it (issue #7).
     timeout-minutes: 60
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -227,10 +222,40 @@ jobs:
           go-version: '1.27.2'
       # The harness stubs gh, systemctl, launchctl, claude, go and ssh-keyscan
       # itself and runs in a fake HOME. It needs git, python3 and ssh-keygen,
-      # all present on both runners, plus the real binaries it is told to use,
-      # and `timeout` (its upgrade section), which macOS lacks.
-      - name: timeout for the harness (macOS)
-        if: runner.os == 'macOS'
+      # all present on ubuntu-latest, plus the real binaries it is told to use.
+      - name: build the real binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -o "$RUNNER_TEMP/bin/claude-memsync" ./cmd/claude-memsync
+          go build -o "$RUNNER_TEMP/bin/claude-memmerge" ./cmd/claude-memmerge
+      - name: bootstrap harness
+        env:
+          MEMSYNC_BIN: ${{ runner.temp }}/bin/claude-memsync
+          MEMMERGE_BIN: ${{ runner.temp }}/bin/claude-memmerge
+          BOOTSTRAP_TEST_DIR: ${{ runner.temp }}/bootstrap-test
+        run: bash scripts/bootstrap_test.sh
+
+  # The same harness on macOS, as its own job (the Linux job's name is a required check).
+  # Here the stub launchctl, the canary and the restart cases run where the real binary
+  # asks launchd, which a developer's Mac must never be asked to do.
+  bootstrap-harness-macos:
+    name: scripts/bootstrap_test.sh (macos-latest)
+    if: github.repository_owner != 'MarimerLLC'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
+          # so CI sees what a local run sees. Bump both together.
+          go-version: '1.27.2'
+      # macOS lacks `timeout`, which the harness's upgrade section uses.
+      - name: timeout for the harness
         run: |
           brew list coreutils >/dev/null 2>&1 || brew install coreutils
           mkdir -p "$RUNNER_TEMP/shim"
