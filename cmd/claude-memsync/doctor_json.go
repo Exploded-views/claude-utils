@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"sort"
+
+	"github.com/MarimerLLC/claude-utils/internal/hosts"
 )
 
 // doctorJSONSchema names the shape of `doctor --json`. A new check id or fix
@@ -71,6 +73,10 @@ func (f *doctorFacts) set(id string, bad bool) {
 	}
 	f.bad[id] = bad
 }
+
+// recordHostFacts records the host checks of a report. (Stub: filled in with
+// the fix.)
+func recordHostFacts(facts *doctorFacts, rep hosts.Report) {}
 
 type doctorJSONCheck struct {
 	ID      string `json:"id"`

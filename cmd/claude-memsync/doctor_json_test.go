@@ -11,8 +11,10 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MarimerLLC/claude-utils/internal/config"
+	"github.com/MarimerLLC/claude-utils/internal/hosts"
 )
 
 // The documented shape of `doctor --json`. Decoding with
@@ -206,9 +208,7 @@ func TestDoctorJSON_NoRepoTextReachesStdout(t *testing.T) {
 	f, cfg := djHostEnv(t)
 	f.keys["mem-personal"] = append(f.keys["mem-personal"],
 		fakeKey{2, "HOSTILE-1\n\n{\"}],\"x\":\"fake-host.example.invalid", false, rdays(900), rdays(400)})
-	if err := os.WriteFile(filepath.Join(cfg.SyncDir, `HOSTILE-2"}],"x":".md`), []byte("HOSTILE-3\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// (doctor never reads the sync dir, so planting text there would prove nothing.)
 	lib, _ := buildDirs(t)
 	hostile := filepath.Join(filepath.Dir(lib["build-one"]), "HOSTILE-4{}")
 	if err := os.MkdirAll(hostile, 0o755); err != nil {
@@ -267,5 +267,115 @@ func TestDoctorJSON_ExitCodesUnchangedAndTextModeUntouched(t *testing.T) {
 	}
 	if strings.HasPrefix(strings.TrimSpace(out.String()), "{") {
 		t.Error("text mode printed JSON")
+	}
+}
+
+// A routes file that cannot be read stops doctor with exit 1 before any repo is
+// checked. --json must say so: no document may read as a healthy host.
+func TestDoctorJSON_RoutesErrorFailsReposPrivate(t *testing.T) {
+	for name, mk := range map[string]func(t *testing.T) string{
+		"unparsable": func(t *testing.T) string {
+			p := filepath.Join(t.TempDir(), "routes.json")
+			if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+		"missing": func(t *testing.T) string { return filepath.Join(t.TempDir(), "none.json") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			djHostEnv(t)
+			text, js, out, _ := djRun(t, "--routes", mk(t))
+			if text == 0 || js != text {
+				t.Fatalf("exit text %d json %d", text, js)
+			}
+			djDecode(t, out).want(t, "repos-private", "fail", "")
+		})
+	}
+}
+
+// The two unit checks are made only when the unit was inspected: Linux, unit
+// found. Anything else leaves them absent, never "pass".
+func TestDoctorJSON_UnitChecksOnlyWhenInspected(t *testing.T) {
+	absent := func(t *testing.T, d djDoc) {
+		t.Helper()
+		for _, id := range []string{"service-autostart", "unit-version"} {
+			if c, ok := d.get(id); ok {
+				t.Errorf("%s was not inspected but is reported: %+v", id, c)
+			}
+		}
+		d.want(t, "repos-private", "pass", "")
+	}
+	t.Run("not linux", func(t *testing.T) {
+		_, cfg := djHostEnv(t)
+		unitGOOS = "darwin"
+		text, js, out, _ := djRun(t, "--config", cfg.Path())
+		if text != 0 || js != text {
+			t.Fatalf("exit text %d json %d", text, js)
+		}
+		absent(t, djDecode(t, out))
+	})
+	t.Run("linux, no unit", func(t *testing.T) {
+		_, cfg := djHostEnv(t)
+		text, js, out, _ := djRun(t, "--config", cfg.Path())
+		if text != 0 || js != text {
+			t.Fatalf("exit text %d json %d", text, js)
+		}
+		absent(t, djDecode(t, out))
+	})
+	t.Run("linux, good unit", func(t *testing.T) {
+		_, cfg := djHostEnv(t)
+		lib, _ := buildDirs(t)
+		unitFor(t, lib["build-one"], lib["build-one"])
+		_, _, out, _ := djRun(t, "--config", cfg.Path())
+		d := djDecode(t, out)
+		d.want(t, "service-autostart", "pass", "")
+		d.want(t, "unit-version", "pass", "")
+	})
+}
+
+func TestDoctorJSON_ConfigErrorAndTimerPrintNoDocument(t *testing.T) {
+	djHostEnv(t)
+	bad := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string][]string{
+		"config error":        {"--config", bad},
+		"json with the timer": {"--install-timer", "--unit-dir", t.TempDir()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out, errb bytes.Buffer
+			if code := doctorCmd(&out, &errb, append(append([]string{}, args...), "--json")); code != 2 {
+				t.Errorf("exit %d, want 2: %s", code, errb.String())
+			}
+			if out.Len() != 0 {
+				t.Errorf("no document may be printed: %q", out.String())
+			}
+		})
+	}
+}
+
+// The check-key warning text names the check App; the document must not.
+func TestDoctorJSON_HostileCheckAppNeverReachesStdout(t *testing.T) {
+	app := "HOSTILE-5\n\"}],\"x\":\"fake-host.example.invalid"
+	rep := hosts.Build(hosts.Input{
+		Registry:     map[string]hosts.RegHost{"vm-a": {Label: "vm-a", CheckKey: &hosts.CheckKey{Fingerprint: "SHA256:" + strings.Repeat("Q", 43), App: app}}},
+		HaveRegistry: true,
+		Now:          time.Now(),
+		CheckKeyWarn: 1,
+	})
+	if len(rep.Warnings()) == 0 {
+		t.Fatal("test premise: the fixture must warn")
+	}
+	facts := &doctorFacts{json: true}
+	recordHostFacts(facts, rep)
+	var out bytes.Buffer
+	facts.write(&out)
+	djDecode(t, out.String()).want(t, "check-key-capacity", "warn", "")
+	for _, m := range djHostile {
+		if strings.Contains(out.String(), m) {
+			t.Errorf("stdout carries the check app name %q: %s", m, out.String())
+		}
 	}
 }
