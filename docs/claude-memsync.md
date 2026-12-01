@@ -1930,6 +1930,33 @@ and `claude-memsync recipients list` (keys) on a member host, and accept only
 if every key is one you expect. Only then does the host start to commit and
 sync.
 
+**Many repos: `join finish --all`.** After `join accept <label> --all` on a member host, run
+`claude-memsync join finish --all` on the new host (not with `--repo` or `--config`). By default it
+is a **preview** and changes nothing it pins: it stops and starts the service once, pulls every
+encrypted repo of the routes file (a fast-forward only, as `join request` does), and prints one
+table across repos: repo, the fingerprint and label (`host:<label>`, `recovery` or `unlabelled`) of
+each recipient in the pending set, with `new` for a key that is not pinned and `this host` for this
+host's own. It then prints `digest: <hex>`, a short hash over exactly the per-repo pending sets
+shown (each key, its label, its new and own marks, and the count of pinned keys that are gone, per
+repo in name order). Compare the table with `join list` and `recipients list` on a member host. To
+accept, run `claude-memsync join finish --all --confirm <digest>`: it pulls again, recomputes the
+digest, and accepts every repo only if it is the same. If anything changed since the preview (a key
+added to origin, a repo that gained or lost a pending set) it accepts nothing and says to re-run the
+preview. There is no `--yes`. Each repo is accepted by the same code as `recipients accept --yes` (it
+pins the set and re-encrypts HEAD to it and commits; a read-only host only pins), under one stop and
+one start of the service for the set. **Any one of these refuses every repo, names the repo and the
+cause, and accepts nothing:** a repo that cannot be fetched or synced (`cannot sync`), a recipient
+file that does not parse, an unreviewed `.gitattributes` change (`recipients accept` shows it as a
+change to review; here it is a refusal, so review it with the `git log -p` command the message
+prints and accept that repo yourself with `recipients accept --yes`), a pending set that does not
+contain this host's own key, or a repo with an unfinished rekey. A repo with nothing pending is not
+an error: as `accept --all` skips a repo with no request, it is reported (`nothing pending
+(skipped)`), left alone and left out of the digest; if no repo has anything pending, the command
+says `nothing to finish` and exits 1. Unencrypted repos and repos that are not clones are skipped
+and reported. An interrupt stops between repos and reports which were accepted (`accepted`) and
+which were not run (`not run (interrupted)`); the command exits 1 in that case, and re-running the
+preview shows what is left. The preview exits 0.
+
 ### Reviewing recipient changes
 
 A review can also list a changed `.gitattributes` (marked `!`, not as a key): the
