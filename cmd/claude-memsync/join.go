@@ -21,6 +21,7 @@ const joinUsage = `usage:
   claude-memsync join accept <label> --repo <name> --fingerprint <fp> [--allow-unlabelled]
   claude-memsync join accept <label> --all --fingerprint <fp> [--allow-unlabelled]   (every repo with a request from <label>)
   claude-memsync join reject <label> [--repo <name> | --all]
+  claude-memsync join finish --all [--confirm <digest>]            (on the new host after the member accepted: without --confirm, pull every routed repo and show the pending recipient sets in one table with a digest, pinning nothing; with the digest, accept them all, as "recipients accept --yes" does in each repo)
   (repo selection as for recipients: --repo <key-or-GitHub-repo-name> | --config <path>, --routes <path>)`
 
 // runJoin handles `claude-memsync join request|status|list|accept|reject`.
@@ -47,6 +48,7 @@ func joinCmd(stdout, stderr io.Writer, args []string) int {
 	fp := flags.String("fingerprint", "", "accept: the fingerprint the requesting host printed")
 	allowUnlabelled := flags.Bool("allow-unlabelled", false, "accept: admit even though some recipient has no host label (label it first with \"recipients label self\")")
 	all := flags.Bool("all", false, "accept, reject, list: act on every routed repo of this host (not with --repo or --config)")
+	confirm := flags.String("confirm", "", "finish: accept the pending set whose digest the preview printed")
 	if err := flags.Parse(rest); err != nil {
 		return 2
 	}
@@ -61,6 +63,10 @@ func joinCmd(stdout, stderr io.Writer, args []string) int {
 		}
 		label = *flabel
 	}
+	if *confirm != "" && action != "finish" {
+		fmt.Fprintf(stderr, "join %s: --confirm goes with finish only\n", action)
+		return 2
+	}
 	switch action {
 	case "request", "accept", "reject":
 		if label == "" {
@@ -72,6 +78,12 @@ func joinCmd(stdout, stderr io.Writer, args []string) int {
 			return 2
 		}
 	case "list", "status":
+	case "finish":
+		if label != "" || *fp != "" || *allowUnlabelled {
+			fmt.Fprintf(stderr, "join finish: takes no label, --fingerprint or --allow-unlabelled\n%s\n", joinUsage)
+			return 2
+		}
+		return joinFinish(stdout, stderr, sel, *all, *confirm)
 	default:
 		fmt.Fprintf(stderr, "join: unknown action %q\n%s\n", action, joinUsage)
 		return 2

@@ -375,6 +375,43 @@ func PendingRecipients(repo *gitwt.Repo) (list []PendingRecipient, removed int, 
 	return list, removed, nil
 }
 
+// RemovedRecipient is a pinned key that is gone from the work-tree's set.
+type RemovedRecipient struct {
+	Key         string
+	Fingerprint string // JoinFingerprint of the key, as join list shows it
+	Label       string // the host label the pin records for it, if any
+}
+
+// RemovedRecipients lists the pinned keys that the work-tree's .age-recipients
+// no longer holds, sorted by key.
+func RemovedRecipients(repo *gitwt.Repo) ([]RemovedRecipient, error) {
+	pin, err := readPin(repo)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(repo.Dir, RecipientsFile))
+	if err != nil {
+		return nil, err
+	}
+	cur, err := ParseRecipients(data)
+	if err != nil {
+		return nil, err
+	}
+	in := map[string]bool{}
+	for _, c := range cur.canon {
+		in[c] = true
+	}
+	var out []RemovedRecipient
+	for _, c := range pin.canon {
+		if !in[c] {
+			k, l := splitCanon(c)
+			out = append(out, RemovedRecipient{Key: k, Fingerprint: JoinFingerprint(k), Label: l})
+		}
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i].Key < out[k].Key })
+	return out, nil
+}
+
 // Join request outcomes.
 type JoinResult string
 

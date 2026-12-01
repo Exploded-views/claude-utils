@@ -501,6 +501,7 @@ usage:
   claude-memsync join accept <label> --repo <name> --fingerprint <fp> [--allow-unlabelled]
   claude-memsync join accept <label> --all --fingerprint <fp> [--allow-unlabelled]   (every repo with a request from <label>)
   claude-memsync join reject <label> [--repo <name> | --all]
+  claude-memsync join finish --all [--confirm <digest>]            (on the new host after the member accepted: without --confirm, pull every routed repo and show the pending recipient sets in one table with a digest, pinning nothing; with the digest, accept them all, as "recipients accept --yes" does in each repo)
   (repo selection as for recipients: --repo <key-or-GitHub-repo-name> | --config <path>, --routes <path>)
 ```
 
@@ -512,6 +513,8 @@ Usage of join request:
     	accept, reject, list: act on every routed repo of this host (not with --repo or --config)
   -allow-unlabelled
     	accept: admit even though some recipient has no host label (label it first with "recipients label self")
+  -confirm string
+    	finish: accept the pending set whose digest the preview printed
   -fingerprint string
     	accept: the fingerprint the requesting host printed
   -label string

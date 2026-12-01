@@ -134,10 +134,7 @@ func recipientsCmd(stdout, stderr io.Writer, args []string) int {
 			fmt.Fprintln(stderr, "recipients: review the change above; if you trust every added key, run `claude-memsync recipients accept --yes`")
 			return 1
 		}
-		accept := agecrypt.AcceptRecipients
-		if cfg.ReadOnly {
-			accept = agecrypt.PinCurrent // pin, but never re-encrypt and commit
-		}
+		accept := recipientsAcceptor(cfg)
 		if err := withSyncLockStopping(stderr, cfg.SyncDir, func() error { return accept(repo) }); err != nil {
 			return recipientsFail(stderr, err)
 		}
@@ -165,6 +162,16 @@ func recipientsCmd(stdout, stderr io.Writer, args []string) int {
 		return 2
 	}
 	return 0
+}
+
+// recipientsAcceptor is what accepting the reviewed recipient set runs for
+// cfg's repo: pin it and re-encrypt, or, on a read-only host that never commits,
+// only pin it. `recipients accept --yes` and `join finish --all` both use it.
+func recipientsAcceptor(cfg config.Config) func(*gitwt.Repo) error {
+	if cfg.ReadOnly {
+		return agecrypt.PinCurrent
+	}
+	return agecrypt.AcceptRecipients
 }
 
 // withSyncLock runs fn holding the sync dir's lock, the one the daemon holds
