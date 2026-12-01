@@ -96,7 +96,10 @@ func brokenOrRight(path string) string { b, _ := os.ReadFile(path); return strin
 // and the link exists.
 func confirmed(t *testing.T) (path string, calls *[]string) {
 	t.Helper()
-	path, calls = unitEnv(t, strings.Replace(brokenUnit, "multi-user.target", "default.target", 1))
+	unit := strings.Replace(brokenUnit, "multi-user.target", "default.target", 1)
+	// the record-stop hook, as a current release writes it
+	unit = strings.Replace(unit, "\nRestart=always", "\nExecStopPost=-/usr/local/bin/claude-memsync \"record-stop\" \"--config\" \"/home/u/.claudesync/config.json\"\nRestart=always", 1)
+	path, calls = unitEnv(t, unit)
 	if err := os.MkdirAll(filepath.Dir(wantsLink(path)), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -137,8 +140,9 @@ func TestInstall_FixesAnExistingWrongTargetUnit(t *testing.T) {
 	if strings.Join(*calls, "|") != strings.Join(want, "|") {
 		t.Errorf("systemctl calls = %v, want %v", *calls, want)
 	}
-	if n := strings.Count(strings.TrimSpace(out.String()), "\n"); n != 0 || !strings.Contains(out.String(), "default.target") {
-		t.Errorf("want one line naming default.target, got %q", out.String())
+	// the target fix, and the record-stop hook an old unit lacks
+	if n := strings.Count(strings.TrimSpace(out.String()), "\n"); n != 1 || !strings.Contains(out.String(), "default.target") || !strings.Contains(out.String(), "ExecStopPost") {
+		t.Errorf("want a line naming default.target and one naming ExecStopPost, got %q", out.String())
 	}
 }
 
@@ -430,7 +434,8 @@ func TestInstallRerun_SameArgsAndRightUnitKeepsKardianosBehaviour(t *testing.T) 
 	exe, _ := os.Executable()
 	b, _ := os.ReadFile(path)
 	cur := strings.Replace(string(b), execLine(t, path), execStartLine(exe, []string{"run", "--config", "/x/config.json"}), 1)
-	cur = strings.Replace(cur, conditionKey+"/usr/local/bin/claude-memsync", conditionKey+exe, 1) // the Condition names this build too
+	cur = strings.Replace(cur, conditionKey+"/usr/local/bin/claude-memsync", conditionKey+exe, 1)                                                                                            // the Condition names this build too
+	cur = strings.Replace(cur, `ExecStopPost=-/usr/local/bin/claude-memsync "record-stop" "--config" "/home/u/.claudesync/config.json"`, stopHookLine(exe, "--config", "/x/config.json"), 1) // and so does the hook
 	os.WriteFile(path, []byte(cur), 0o644)
 	installed := false
 	kardianosInstall = func(svc service.Service) error { installed = true; return nil }

@@ -10,9 +10,9 @@ import (
 	"strings"
 )
 
-// Three pieces say which build the user service runs: the unit's
+// Four pieces say which build the user service runs: the unit's
 // ConditionFileIsExecutable= (written by kardianos at the first install and by
-// nothing else), its ExecStart=, and the bin/ symlinks that bootstrap repoints
+// nothing else), its ExecStart=, its ExecStopPost= record-stop hook, and the bin/ symlinks that bootstrap repoints
 // at lib/<id>/. An upgrade that stops half way, or skips a piece because it
 // "looks current", leaves them on different builds. install rewrites all of
 // them together; doctor reports any disagreement.
@@ -28,7 +28,7 @@ var binLinkNames = []string{"claude-memsync", "claude-memmerge"}
 
 // unitPiece is one place that says which build runs.
 type unitPiece struct {
-	Name string // "Condition", "ExecStart" or "symlink"
+	Name string // "Condition", "ExecStart", "ExecStopPost" or "symlink"
 	Path string // what it points at, as written
 }
 
@@ -38,6 +38,7 @@ type checkResult struct {
 	OK     bool
 	Detail string
 	Pieces []unitPiece
+	Info   string // a note that is not a failure
 }
 
 // binLinkDirFn is the directory holding the bin/ symlinks; tests replace it.
@@ -310,7 +311,8 @@ func relinkBins(w io.Writer, exe string) error {
 }
 
 // unitVersionCheck compares the build named by the unit's Condition, its
-// ExecStart and the claude-memsync bin/ symlink. No unit (or not Linux) and an
+// ExecStart, its ExecStopPost record-stop hook (when it has one) and the
+// claude-memsync bin/ symlink. No unit (or not Linux) and an
 // absent link are not failures.
 func unitVersionCheck() checkResult {
 	r := checkResult{ID: unitVersionID, OK: true}
@@ -329,6 +331,15 @@ func unitVersionCheck() checkResult {
 			r.OK = false
 			// Never echo the line: a hand edit may carry secrets.
 			r.Detail = "ExecStart in " + upath + " could not be parsed\n"
+		}
+	}
+	if exe, found := currentStopHook(content); found {
+		r.Pieces = append(r.Pieces, unitPiece{"ExecStopPost", exe})
+	} else if cur, ok := currentExecStart(content); ok {
+		if e, _, parsed := parseExecStart(cur); parsed {
+			if why := exeThrowawayFn(e); why != nil {
+				r.Info = "the unit has no record-stop hook (ExecStopPost): its ExecStart executable was refused as unsafe (" + why.Error() + "), so install will not add one until that is fixed"
+			}
 		}
 	}
 	if dir, err := binLinkDirFn(); err == nil && dir != "" {
@@ -363,8 +374,12 @@ func unitVersionCheck() checkResult {
 	return r
 }
 
-// reportUnitVersion prints a failed check to w and returns r.OK.
+// reportUnitVersion prints a failed check, and any info note, to w and returns
+// r.OK.
 func reportUnitVersion(w io.Writer, r checkResult) bool {
+	if r.Info != "" {
+		fmt.Fprintf(w, "info %s: %s\n", r.ID, r.Info)
+	}
 	if !r.OK {
 		fmt.Fprintf(w, "FAIL %s: %s\n", r.ID, r.Detail)
 	}
