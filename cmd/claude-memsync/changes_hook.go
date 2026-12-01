@@ -451,8 +451,8 @@ func hookWork(stdin io.Reader, stderr io.Writer, cfgPath, routesFlag, project st
 			}
 			markerDir := filepath.Join(tg.cfg.SyncDir, ".state", "hook-markers")
 			marker := filepath.Join(markerDir, in.SessionID)
-			if !ensureMarkerDir(markerDir, false) {
-				fmt.Fprintf(&o.errs, "changes: repo %s: %s is not a plain directory; skipped\n", tg.name, markerDir)
+			if why := markerDirProblem(markerDir, false); why != "" {
+				fmt.Fprintln(&o.errs, oneLine(fmt.Sprintf("changes: repo %s: %s %s; skipped", tg.name, markerDir, why), 400))
 				return
 			}
 			pruneMarkers(markerDir, in.SessionID, markerMaxAge)
@@ -933,24 +933,31 @@ func sweepMarkerTemps(dir string, maxAge time.Duration) {
 // write is skipped and the alert repeats), and a real directory wider than
 // 0700 is chmodded to 0700 (a no-op on Windows). A missing dir is created
 // (0700) when create is set, and is fine when it is not.
-func ensureMarkerDir(dir string, create bool) bool {
+func ensureMarkerDir(dir string, create bool) bool { return markerDirProblem(dir, create) == "" }
+
+// markerDirProblem is ensureMarkerDir with the reason: "" when dir may take a
+// marker, else why not (not a plain directory, or the chmod to 0700 failed).
+func markerDirProblem(dir string, create bool) string {
+	const notPlain = "is not a plain directory"
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		if !create {
-			return true
+			return ""
 		}
 		if os.MkdirAll(dir, 0o700) != nil {
-			return false
+			return notPlain
 		}
 		fi, err = os.Lstat(dir)
 	}
 	if err != nil || !fi.IsDir() {
-		return false
+		return notPlain
 	}
 	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
-		return markerChmod(dir, 0o700) == nil
+		if cerr := markerChmod(dir, 0o700); cerr != nil {
+			return "cannot be made private (chmod 0700 failed: " + cerr.Error() + ")"
+		}
 	}
-	return true
+	return ""
 }
 
 // markerChmod is os.Chmod; tests replace it to make the tightening fail.
