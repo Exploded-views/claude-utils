@@ -435,8 +435,28 @@ func hookWork(stdin io.Reader, stderr io.Writer, cfgPath, routesFlag, project st
 	outs := make([]targetOut, len(targets))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, hookRepoParallel)
-	for i, tg := range targets {
-		sem <- struct{}{} // in target order: the first repos get the first slots
+	// The repo that owns the project goes first, so its notices land even when
+	// the deadline cuts the run; the rest keep their target order. Only the
+	// scheduling moves: the output below is still in target order.
+	order := make([]int, 0, len(targets))
+	if p.set != nil && project != "" {
+		if d := p.set.Router.Decide(projectFolder(project)); d.Repo != "" {
+			for i, tg := range targets {
+				if tg.name == d.Repo {
+					order = append(order, i)
+					break
+				}
+			}
+		}
+	}
+	for i := range targets {
+		if len(order) == 0 || order[0] != i {
+			order = append(order, i)
+		}
+	}
+	for _, i := range order {
+		tg := targets[i]
+		sem <- struct{}{} // the project's repo, then target order: they get the first slots
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

@@ -561,14 +561,19 @@ func (s *routedSet) syncRelatedInBackground() {
 	}()
 }
 
+// projectFolder is Claude's folder name for project, which is a directory or
+// already such a folder name.
+func projectFolder(project string) string {
+	if abs, err := filepath.Abs(project); err == nil && strings.ContainsAny(project, `/\`) {
+		return route.Escape(abs)
+	}
+	return project
+}
+
 // owningRepoRemote names (by remote name) the repo that owns project, which is
 // a directory or Claude's folder name for one.
 func (rc *relCtx) owningRepoRemote(project string) (string, bool) {
-	folder := project
-	if abs, err := filepath.Abs(project); err == nil && strings.ContainsAny(project, `/\`) {
-		folder = route.Escape(abs)
-	}
-	d := rc.set.Router.Decide(folder)
+	d := rc.set.Router.Decide(projectFolder(project))
 	if d.Repo == "" {
 		return "", false
 	}
