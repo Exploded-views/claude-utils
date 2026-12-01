@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"sort"
 	"strings"
 
@@ -26,30 +27,63 @@ type finishPlan struct {
 	problem  string // why this repo blocks the whole set; "" when it does not
 	pending  bool   // has an unreviewed recipient set that can be accepted
 	list     []agecrypt.PendingRecipient
-	removed  int
+	gone     []agecrypt.RemovedRecipient
+	attrs    []agecrypt.AttrsFile // the .gitattributes files, when they differ from the pin
+	attrsAt  string               // the last commit that touched them
+	attrsNew bool                 // they differ from the pinned state (committed)
+	notIn    bool                 // this host's key is not a recipient yet
 	ran      bool
 	accepted bool
+	pinMoved bool
 	failed   bool
 }
 
 // causeOf is the part of a problem before its parenthesised detail.
 func causeOf(problem string) string { return strings.SplitN(problem, " (", 2)[0] }
 
-// finishLabel is how a pending recipient's line is described.
-func finishLabel(r agecrypt.PendingRecipient) string {
-	if r.Desc == "" {
+func isRecoveryKey(key string, recovery []string) bool {
+	for _, r := range recovery {
+		if f := strings.Fields(r); len(f) > 0 && f[0] == key {
+			return true
+		}
+	}
+	return false
+}
+
+// finishLabel is how a pending recipient's line is described. "recovery" is
+// shown only for a key this host's config names as a recovery key: a
+// `# recovery` comment is written by whoever can write the remote.
+func finishLabel(r agecrypt.PendingRecipient, recovery []string) string {
+	switch {
+	case isRecoveryKey(r.Key, recovery):
+		return "recovery"
+	case r.Desc == "recovery":
+		return "recovery (comment only)"
+	case r.Desc == "":
 		return "unlabelled"
 	}
 	return r.Desc
 }
 
-// finishDigest is a short hash of exactly what the preview shows: for every
-// repo with a pending set, in name order, each recipient's key, description
-// and whether it is new or this host's own (in key order), and the count of
-// pinned keys that are gone. A repo with nothing pending contributes nothing.
+func goneLabel(r agecrypt.RemovedRecipient, recovery []string) string {
+	switch {
+	case isRecoveryKey(r.Key, recovery):
+		return "recovery"
+	case r.Label != "":
+		return "host:" + r.Label
+	}
+	return "unlabelled"
+}
+
+// finishDigest is a hash (128 bits, 32 hex characters) of exactly what the
+// preview shows: for every repo with a pending set, in name order, each
+// recipient's key, the label shown and the label the pin will record, whether
+// it is new or this host's own, each pinned key that is gone, and, when the
+// .gitattributes files differ from the pinned state, each file with the hash
+// of its content. A repo with nothing pending contributes nothing.
 func finishDigest(plans []*finishPlan) string {
 	h := sha256.New()
-	io.WriteString(h, "claude-memsync join finish v1\n")
+	io.WriteString(h, "claude-memsync join finish v2\n")
 	for _, p := range plans {
 		if !p.pending {
 			continue
@@ -58,32 +92,40 @@ func finishDigest(plans []*finishPlan) string {
 		rs := append([]agecrypt.PendingRecipient(nil), p.list...)
 		sort.Slice(rs, func(i, k int) bool { return rs[i].Key < rs[k].Key })
 		for _, r := range rs {
-			fmt.Fprintf(h, "key %q %q new=%t own=%t\n", r.Key, finishLabel(r), r.New, r.Own)
+			fmt.Fprintf(h, "key %q %q pin=%q new=%t own=%t\n", r.Key, finishLabel(r, p.cfg.RecoveryRecipients), r.Label, r.New, r.Own)
 		}
-		fmt.Fprintf(h, "removed %d\n", p.removed)
+		for _, r := range p.gone { // sorted by key
+			fmt.Fprintf(h, "gone %q %q\n", r.Key, goneLabel(r, p.cfg.RecoveryRecipients))
+		}
+		if p.attrsNew {
+			for _, f := range p.attrs {
+				fmt.Fprintf(h, "attrs %q %s\n", f.Path, f.Hash)
+			}
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)[:8])
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // finishSnapshot brings one repo up to date with origin and reads its pending
 // recipient set. Called with the repo's lock held. A problem blocks every repo.
 func finishSnapshot(p *finishPlan) {
-	p.pending, p.list, p.removed, p.problem = false, nil, 0, ""
+	p.pending, p.list, p.gone, p.attrs, p.attrsNew, p.attrsAt, p.notIn, p.problem = false, nil, nil, nil, false, "", false, ""
 	repo := gitwt.New(p.cfg.SyncDir)
 	if err := agecrypt.SyncFromOrigin(repo); err != nil {
 		p.problem = fmt.Sprintf("cannot sync (%v)", err)
 		return
 	}
-	if u, _ := agecrypt.Unreviewed(repo); !u {
-		return // nothing pending: left alone
+	list, _, err := agecrypt.PendingRecipients(repo)
+	var gone []agecrypt.RemovedRecipient
+	if err == nil {
+		gone, err = agecrypt.RemovedRecipients(repo)
 	}
-	if _, changed := agecrypt.AttrsChanged(repo); changed {
-		p.problem = fmt.Sprintf("unreviewed .gitattributes change (review it with `git -C %s log -p -- .gitattributes`, then run `claude-memsync recipients accept --yes` in that repo yourself)", repo.Dir)
-		return
-	}
-	list, removed, err := agecrypt.PendingRecipients(repo)
 	if err != nil {
-		p.problem = fmt.Sprintf("recipient file does not parse (%v)", err)
+		if errors.Is(err, fs.ErrNotExist) {
+			p.problem = fmt.Sprintf("no pinned set or no recipients file (%v)", err)
+		} else {
+			p.problem = fmt.Sprintf("recipient file does not parse (%v)", err)
+		}
 		return
 	}
 	own := false
@@ -91,20 +133,44 @@ func finishSnapshot(p *finishPlan) {
 		own = own || r.Own
 	}
 	if !own {
-		p.problem = "this host's own key is not in the pending set (do not accept it: this host would not be able to read the repo)"
+		if key, kerr := agecrypt.IdentityRecipient(agecrypt.IdentityPath(repo)); kerr == nil {
+			for _, r := range gone {
+				if r.Key == key {
+					p.problem = "this host's own key is not in the pending set (do not accept it: this host would not be able to read the repo)"
+					return
+				}
+			}
+		}
+		p.notIn = true // never pinned either: a member has not admitted this host here yet
 		return
 	}
-	p.pending, p.list, p.removed = true, list, removed
+	if u, _ := agecrypt.Unreviewed(repo); !u {
+		return // nothing pending: left alone
+	}
+	if ch, changed := agecrypt.AttrsChanged(repo); changed {
+		if ch.Uncommitted {
+			p.problem = fmt.Sprintf("uncommitted .gitattributes change (review `git -C %s diff -- .gitattributes` and `git -C %s status`, commit or discard it, then run this again)", repo.Dir, repo.Dir)
+			return
+		}
+		files, ferr := agecrypt.AttrsFiles(repo)
+		if ferr != nil {
+			p.problem = fmt.Sprintf("cannot read the .gitattributes files (%v)", ferr)
+			return
+		}
+		p.attrs, p.attrsNew, p.attrsAt = files, true, ch.Commit
+	}
+	p.pending, p.list, p.gone = true, list, gone
 }
 
 // joinFinish is `join finish --all [--confirm <digest>]`, run on the new host
-// after a member accepted it. Without --confirm it pulls every routed repo and
-// shows the pending recipient sets in one table with a digest; it pins nothing.
-// With the digest of that table it accepts every set, each by the code of
-// `recipients accept --yes`, but only if nothing at all is wrong and the set it
-// finds after pulling again has the same digest. A repo with nothing pending is
-// skipped and reported, as `join accept --all` skips a repo with no request; if
-// no repo has anything pending there is nothing to finish.
+// after a member accepted it. Without --confirm it pulls every routed repo
+// (fast-forward only) and shows the pending recipient sets in one table with a
+// digest; it pins nothing. With the digest of that table it accepts every set,
+// each by the code of `recipients accept --yes`, but only if nothing at all is
+// wrong and the set it finds after pulling again has the same digest. A repo
+// with nothing pending is skipped and reported, as `join accept --all` skips a
+// repo with no request; if no repo has anything pending there is nothing to
+// finish. A repo this host is not admitted to yet is reported and fails the run.
 func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string) int {
 	if !all {
 		fmt.Fprintf(stderr, "join finish: needs --all\n%s\n", joinUsage)
@@ -151,9 +217,14 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 	var digest string  // of the set found under the locks
 	var blocked string // the problems, when the set cannot be accepted
 	var stale bool     // --confirm named another digest
+	var cut bool       // an interrupt arrived before every repo was read
 	err = withSyncLocksStopping(stderr, dirs, func() error {
 		var causes []string
 		for _, p := range cands {
+			if syncInterrupted.Load() {
+				cut = true
+				return nil
+			}
 			finishSnapshot(p)
 			if p.problem != "" {
 				causes = append(causes, p.name+": "+causeOf(p.problem))
@@ -169,7 +240,7 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 			return nil
 		}
 		// The set is the one that was reviewed: accept it, repo by repo, until
-		// interrupted.
+		// interrupted or one fails.
 		stopped := ""
 		for _, p := range cands {
 			if !p.pending {
@@ -187,14 +258,34 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 			if finishAcceptHook != nil {
 				finishAcceptHook(p.name)
 			}
-			if err := recipientsAcceptor(p.cfg)(gitwt.New(p.cfg.SyncDir)); err != nil {
-				p.status, p.failed, stopped = fmt.Sprintf("refused (%v)", err), true, p.name
+			repo := gitwt.New(p.cfg.SyncDir)
+			if err := recipientsAcceptor(p.cfg)(repo); err != nil {
+				stopped, p.failed = p.name, true
+				if u, _ := agecrypt.Unreviewed(repo); !u {
+					p.pinMoved = true
+					p.status = fmt.Sprintf("pinned, but the re-encryption failed (%v): the pin moved and HEAD is still encrypted to the old set; check `claude-memsync status` before syncing", err)
+				} else {
+					p.status = fmt.Sprintf("refused (%v)", err)
+				}
 				continue
 			}
-			p.status, p.accepted = "accepted (pinned and re-encrypted; syncing resumes on the next cycle)", true
+			p.accepted, p.pinMoved = true, true
+			switch {
+			case p.cfg.ReadOnly:
+				p.status = "accepted (pinned only: this host is read-only and never commits)"
+			case agecrypt.CheckKeyed(repo) != nil:
+				p.status = "accepted (pinned only: this host cannot read the repo yet; a member host re-encrypts it)"
+			default:
+				p.status = "accepted (pinned and re-encrypted; syncing resumes on the next cycle)"
+			}
 		}
 		return nil
 	})
+	for _, p := range cands {
+		if p.notIn {
+			p.status = "not admitted yet (this host's key is not a recipient here; ask a member host to run `join accept` for it, then run this again)"
+		}
+	}
 	if err != nil {
 		why := "not run (" + err.Error() + ")"
 		if errors.Is(err, errInterrupted) {
@@ -214,6 +305,10 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 	}
 
 	switch {
+	case cut:
+		printFinishLines(stdout, plans)
+		fmt.Fprintln(stderr, "join finish --all: interrupted before every repo was read; nothing was accepted")
+		return 1
 	case blocked != "":
 		// Every repo is refused, with the real cause named on each line.
 		for _, p := range cands {
@@ -225,9 +320,9 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 			}
 		}
 		printFinishLines(stdout, plans)
-		fmt.Fprintf(stderr, "join finish --all: refusing every repo, blocked by %s; nothing was accepted. Fix that (or review and accept that repo yourself with `claude-memsync recipients accept --yes`), then run this again.\n", blocked)
+		fmt.Fprintf(stderr, "join finish --all: refusing every repo, blocked by %s; nothing was accepted. Fix that, then run this again.\n", blocked)
 		return 1
-	case digest != "" && !anyPending(cands):
+	case !anyPending(cands):
 		printFinishLines(stdout, plans)
 		fmt.Fprintln(stderr, "join finish --all: nothing to finish: no repo has a recipient set waiting for review (has the member accepted this host, and have the repos been pulled?)")
 		return 1
@@ -243,25 +338,53 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 	case confirm == "":
 		printFinishTable(stdout, plans)
 		fmt.Fprintf(stdout, "digest: %s\n", digest)
-		fmt.Fprintf(stdout, "compare these keys with `claude-memsync join list` and `recipients list` on a member host; if every key is expected, accept them all with:\n  claude-memsync join finish --all --confirm %s\n", digest)
+		if anyNotIn(cands) {
+			fmt.Fprintln(stdout, "some repo does not admit this host yet (see above); the exit code is 1 until it does")
+		}
+		fmt.Fprintf(stdout, "compare these keys with `claude-memsync join list` and `recipients list` on a member host; if every key and .gitattributes file is expected, accept them all with:\n  claude-memsync join finish --all --confirm %s\n", digest)
+		if anyNotIn(cands) {
+			return 1
+		}
 		return 0
 	}
 	// --confirm with the right digest: report what was accepted.
 	printFinishLines(stdout, plans)
-	for _, p := range plans {
-		if p.failed {
-			return 1
+	code := 0
+	if anyNotIn(cands) {
+		code = 1
+	}
+	var moved, left []string
+	for _, p := range cands {
+		if p.pinMoved {
+			moved = append(moved, p.name)
 		}
 		if p.pending && !p.accepted {
-			return 1
+			left = append(left, p.name+" ("+causeOf(p.status)+")")
+			code = 1
 		}
 	}
-	return 0
+	if len(left) > 0 {
+		m := "none"
+		if len(moved) > 0 {
+			m = strings.Join(moved, ", ")
+		}
+		fmt.Fprintf(stderr, "join finish --all: stopped: pins moved: %s; not accepted: %s. Run the preview again to see what is left.\n", m, strings.Join(left, ", "))
+	}
+	return code
 }
 
 func anyPending(plans []*finishPlan) bool {
 	for _, p := range plans {
 		if p.pending {
+			return true
+		}
+	}
+	return false
+}
+
+func anyNotIn(plans []*finishPlan) bool {
+	for _, p := range plans {
+		if p.notIn {
 			return true
 		}
 	}
@@ -279,8 +402,9 @@ func printFinishLines(w io.Writer, plans []*finishPlan) {
 	}
 }
 
-// printFinishTable is the preview: one table across repos, then a line for
-// each repo that has nothing pending.
+// printFinishTable is the preview: one table across repos (the pending keys,
+// then the pinned keys that are gone), the .gitattributes state where it
+// differs from the pinned one, then a line for each repo with nothing pending.
 func printFinishTable(w io.Writer, plans []*finishPlan) {
 	fmt.Fprintln(w, "repo\tfingerprint\tlabel\tnotes")
 	for _, p := range plans {
@@ -297,10 +421,23 @@ func printFinishTable(w io.Writer, plans []*finishPlan) {
 			if r.Own {
 				tags = append(tags, "this host")
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.name, agecrypt.GroupFingerprint(r.Fingerprint), finishLabel(r), strings.Join(tags, ", "))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.name, agecrypt.GroupFingerprint(r.Fingerprint), finishLabel(r, p.cfg.RecoveryRecipients), strings.Join(tags, ", "))
 		}
-		if p.removed > 0 {
-			fmt.Fprintf(w, "%s: %d pinned key(s) are gone from the new set\n", p.name, p.removed)
+		for _, r := range p.gone {
+			fmt.Fprintf(w, "%s\t%s\t%s\tremoved (pinned, gone upstream)\n", p.name, agecrypt.GroupFingerprint(r.Fingerprint), goneLabel(r, p.cfg.RecoveryRecipients))
+		}
+	}
+	for _, p := range plans {
+		if !p.pending || !p.attrsNew {
+			continue
+		}
+		at := ""
+		if p.attrsAt != "" {
+			at = ", last changed in " + p.attrsAt
+		}
+		fmt.Fprintf(w, "%s: .gitattributes differs from the state pinned with the recipients (committed%s); review it with `git -C %s log -p -- .gitattributes`. It is expected on a first join (the repo's own filter lines arrive with the first pull); anywhere else find out who changed it\n", p.name, at, p.cfg.SyncDir)
+		for _, f := range p.attrs {
+			fmt.Fprintf(w, "%s: %s sha256 %s\n", p.name, f.Path, f.Hash[:16])
 		}
 	}
 	for _, p := range plans {

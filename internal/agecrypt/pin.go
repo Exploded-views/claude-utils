@@ -50,6 +50,40 @@ func attrsDigest(repo *gitwt.Repo) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// AttrsFile is one .gitattributes file of the work-tree (tracked or not) and
+// the sha256 of its content, hex.
+type AttrsFile struct {
+	Path string
+	Hash string
+}
+
+// AttrsFiles lists every .gitattributes of the work-tree, sorted by path, as
+// attrsDigest sees them, so a review can show and bind exactly what a pin of
+// the attributes would cover. A file that cannot be read is left out, as there.
+func AttrsFiles(repo *gitwt.Repo) ([]AttrsFile, error) {
+	out, err := repo.RunClean("ls-files", "-z", "-c", "-o", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes") {
+			names = append(names, p)
+		}
+	}
+	sort.Strings(names)
+	var files []AttrsFile
+	for _, p := range names {
+		b, err := os.ReadFile(filepath.Join(repo.Dir, filepath.FromSlash(p)))
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(b)
+		files = append(files, AttrsFile{Path: p, Hash: hex.EncodeToString(sum[:])})
+	}
+	return files, nil
+}
+
 // pinPathFor is the pinned set's file, in the git dir (never committed).
 func pinPathFor(gitCommonDir string) string { return filepath.Join(gitCommonDir, pinFile) }
 
