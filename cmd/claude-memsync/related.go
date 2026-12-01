@@ -742,7 +742,7 @@ done:
 	}
 	return lines, func() {
 		for _, m := range moves {
-			if os.MkdirAll(filepath.Dir(m.marker), 0700) == nil {
+			if ensureMarkerDir(filepath.Dir(filepath.Dir(m.marker)), true) && ensureMarkerDir(filepath.Dir(m.marker), true) {
 				_ = os.WriteFile(m.marker, []byte(m.head+"\n"), 0600)
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -450,6 +451,10 @@ func hookWork(stdin io.Reader, stderr io.Writer, cfgPath, routesFlag, project st
 			}
 			markerDir := filepath.Join(tg.cfg.SyncDir, ".state", "hook-markers")
 			marker := filepath.Join(markerDir, in.SessionID)
+			if !ensureMarkerDir(markerDir, false) {
+				fmt.Fprintf(&o.errs, "changes: repo %s: %s is not a plain directory; skipped\n", tg.name, markerDir)
+				return
+			}
 			pruneMarkers(markerDir, in.SessionID, markerMaxAge)
 			hide, hideAll := denylistFilter(tg.cfg, &o.errs)
 			res, err := changes.Compute(changes.Options{
@@ -734,7 +739,6 @@ func heldAlerts(targets []hookTarget, session string) (lines []string, commit fu
 	}
 	return lines, func() {
 		for _, m := range marks {
-			_ = os.MkdirAll(filepath.Dir(m.path), 0o700)
 			writeMarker(m.path, m.digest+"\n")
 		}
 	}
@@ -838,7 +842,6 @@ func heldBackAlerts(targets []hookTarget, session, project string) (lines []stri
 	}
 	return lines, func() {
 		for _, m := range marks {
-			_ = os.MkdirAll(filepath.Dir(m.path), 0o700)
 			writeMarker(m.path, m.digest+"\n")
 		}
 		for _, c := range clears {
@@ -881,7 +884,12 @@ func parseHeldRecord(b []byte) heldRecord {
 // directory (os.CreateTemp: O_EXCL with a random name, so no planted link is
 // followed) and a rename. Errors leave the old marker; the alert repeats.
 func writeMarker(p, data string) {
-	f, err := os.CreateTemp(filepath.Dir(p), filepath.Base(p)+".*.tmp")
+	dir := filepath.Dir(p)
+	if !ensureMarkerDir(dir, true) {
+		return
+	}
+	sweepMarkerTemps(dir, markerTempAge)
+	f, err := os.CreateTemp(dir, filepath.Base(p)+".*.tmp")
 	if err != nil {
 		return
 	}
@@ -889,6 +897,60 @@ func writeMarker(p, data string) {
 	if cerr := f.Close(); werr != nil || cerr != nil || os.Rename(f.Name(), p) != nil {
 		_ = os.Remove(f.Name())
 	}
+}
+
+// markerTempAge is how old a marker temp file must be before the next marker
+// write removes it: a writer that is still running has a younger one.
+const markerTempAge = 5 * time.Minute
+
+// markerTempName is the name writeMarker gives a temp file (os.CreateTemp: the
+// marker's name, ".", digits, ".tmp"). Session ids hold no dot, so a session's
+// own marker never matches.
+var markerTempName = regexp.MustCompile(`\.held(back)?\.[0-9]+\.tmp$`)
+
+// sweepMarkerTemps removes the marker temp files in dir older than maxAge: a
+// hook killed between creating one and renaming it leaves it behind. Only
+// regular files with a marker temp name go; errors are ignored (housekeeping).
+func sweepMarkerTemps(dir string, maxAge time.Duration) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range ents {
+		if !e.Type().IsRegular() || !markerTempName.MatchString(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// ensureMarkerDir says whether dir, a hook-markers directory, may take a
+// marker. MkdirAll neither tightens an existing directory nor refuses a
+// symlink, so dir is Lstat-ed: a symlink or a non-directory is refused (the
+// write is skipped and the alert repeats), and a real directory wider than
+// 0700 is chmodded to 0700 (a no-op on Windows). A missing dir is created
+// (0700) when create is set, and is fine when it is not.
+func ensureMarkerDir(dir string, create bool) bool {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if !create {
+			return true
+		}
+		if os.MkdirAll(dir, 0o700) != nil {
+			return false
+		}
+		fi, err = os.Lstat(dir)
+	}
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+		return os.Chmod(dir, 0o700) == nil
+	}
+	return true
 }
 
 // heldRecordMax bounds how much of a loop-failed record the hook reads.
