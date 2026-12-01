@@ -69,6 +69,34 @@ func TestHook_NoOwnedProjectKeepsRoutesOrder(t *testing.T) {
 	}
 }
 
+// An empty project is no project: with the process cwd inside an owned project
+// dir, no repo is named for it (the related-repo lines) and the scheduling is
+// still routes order. A "." project, by contrast, does resolve to that dir.
+func TestHook_EmptyProjectOwnsNoRepo(t *testing.T) {
+	_, names, dirOf := projectHost(t, hookRepoParallel+2)
+	owned := dirOf(names[len(names)-1])
+	if err := os.MkdirAll(owned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(owned)
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	set, err := loadRoutedWith(os.Getenv(routesEnv), loadConfigHook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := &relCtx{set: set}
+	if _, ok := rc.owningRepoRemote("."); !ok {
+		t.Fatal("control: \".\" inside the owned dir names no repo, so the test proves nothing")
+	}
+	if owner, ok := rc.owningRepoRemote(""); ok {
+		t.Errorf("an empty project owns repo %q (it resolved to the process cwd)", owner)
+	}
+	want := strings.Join(names[:hookRepoParallel], ",")
+	if got := strings.Join(firstWave(t, "s-pf7", ""), ","); got != want {
+		t.Errorf("empty project: first wave %s, want routes order %s", got, want)
+	}
+}
+
 // Scheduling the project's repo first does not reorder the output: the repos'
 // stderr lines stay in target (routes) order, though the project's repo ran
 // first. Three repos, the project's last among them, fail the same way.
