@@ -14,10 +14,18 @@ import (
 // tracked by git in the sync repo, so loadConfig drops both. It returns the raw and the loaded form.
 func untrustedFixture(t *testing.T) (raw, loaded config.Config) {
 	t.Helper()
+	return untrustedFixtureWith(t, func(c *config.Config) {
+		c.GitHubTokenFile = t.TempDir() + "/tok"
+		c.GitHubApp = "checkapp"
+	})
+}
+
+// untrustedFixtureWith is untrustedFixture with the token keys set by set.
+func untrustedFixtureWith(t *testing.T, set func(*config.Config)) (raw, loaded config.Config) {
+	t.Helper()
 	cfg := guardCfg(t, privateH(), false)
 	warnings(t)
-	cfg.GitHubTokenFile = t.TempDir() + "/tok"
-	cfg.GitHubApp = "checkapp"
+	set(&cfg)
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +74,51 @@ func TestNoTokenMessage_UntrustedConfigSaysKeysWereIgnored(t *testing.T) {
 		t.Fatal("doctor must fail with no token")
 	}
 	wantIgnoredMessage(t, "doctor", errw.String())
+}
+
+// (a) With recheckTokenCmd false the daemon never runs githubTokenCmd, so a
+// dropped token command is not worth restoring: only keys it can use are named,
+// and when there are none the trust note is left out.
+func TestNoTokenMessage_NoteNamesOnlyKeysTheDaemonCouldUse(t *testing.T) {
+	off := false
+	_, loaded := untrustedFixtureWith(t, func(c *config.Config) {
+		c.GitHubTokenCmd = []string{"true"}
+		c.GitHubTokenFile = t.TempDir() + "/tok"
+		c.RecheckTokenCmd = &off
+	})
+	err := daemonGuard(loaded, func(string, ...any) {})
+	if !errors.Is(err, errNoToken) {
+		t.Fatalf("want errNoToken, got %v", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "githubTokenFile") || strings.Contains(msg, "githubTokenCmd") {
+		t.Errorf("the note must name githubTokenFile and not githubTokenCmd: %q", msg)
+	}
+
+	_, loaded = untrustedFixtureWith(t, func(c *config.Config) {
+		c.GitHubTokenCmd = []string{"true"}
+		c.RecheckTokenCmd = &off
+	})
+	err = daemonGuard(loaded, func(string, ...any) {})
+	if !errors.Is(err, errNoToken) {
+		t.Fatalf("want errNoToken, got %v", err)
+	}
+	if msg := err.Error(); strings.Contains(msg, "ignored") || strings.Contains(msg, "fix that") {
+		t.Errorf("fixing trust would not help here, so no trust note: %q", msg)
+	}
+}
+
+// (b) A --token-cmd that fails is the user's own flag: the message must not
+// blame config.json for keys an earlier load dropped.
+func TestNoTokenMessage_FailingTokenCmdFlagDoesNotBlameConfig(t *testing.T) {
+	_, loaded := untrustedFixture(t)
+	applyTokenCmdFlag(&loaded, "false")
+	var out, errw bytes.Buffer
+	if code := doctorRun(loaded, "", &out, &errw); code == 0 {
+		t.Fatal("doctor must fail when the token command gives no token")
+	}
+	if msg := errw.String(); strings.Contains(msg, "ignored") || strings.Contains(msg, "config.json") {
+		t.Errorf("a failing --token-cmd must not blame config.json: %q", msg)
+	}
 }
 
 // A trusted config with no token source keeps the plain message.
