@@ -440,7 +440,7 @@ func hookWork(stdin io.Reader, stderr io.Writer, cfgPath, routesFlag, project st
 	// scheduling moves: the output below is still in target order.
 	order := make([]int, 0, len(targets))
 	if p.set != nil && project != "" {
-		if d := p.set.Router.Decide(projectFolder(project)); d.Repo != "" {
+		if d := p.set.Router.Decide(changes.ProjectFolder(project)); d.Repo != "" {
 			for i, tg := range targets {
 				if tg.name == d.Repo {
 					order = append(order, i)
