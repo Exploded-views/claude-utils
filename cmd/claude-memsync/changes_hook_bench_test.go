@@ -16,10 +16,16 @@ import (
 	"github.com/MarimerLLC/claude-utils/internal/testenv"
 )
 
-// BenchmarkChangesHook times one `changes --hook` run over three age-encrypted
-// repos of about 50 notes each, with a pending change in the one that owns the
-// hook's project. It reports ns/op only; there is no budget yet.
+// BenchmarkChangesHook times one `changes --hook` run over 3, 8, 16, 32 and 64
+// age-encrypted repos of about 50 notes each, with a pending change in the one
+// that owns the hook's project. It reports ns/op only; there is no budget yet.
 func BenchmarkChangesHook(b *testing.B) {
+	for _, n := range []int{3, 8, 16, 32, 64} {
+		b.Run(fmt.Sprintf("repos=%d", n), func(b *testing.B) { benchChangesHook(b, n) })
+	}
+}
+
+func benchChangesHook(b *testing.B, nRepos int) {
 	if _, err := exec.LookPath("git"); err != nil {
 		b.Skip("git not on PATH")
 	}
@@ -45,7 +51,7 @@ func BenchmarkChangesHook(b *testing.B) {
 		base   string
 	}
 	var states []repoState
-	for i := 0; i < 3; i++ {
+	for i := 0; i < nRepos; i++ {
 		name := fmt.Sprintf("repo%d", i)
 		folder := fmt.Sprintf("-bench-%d", i)
 		if i == 0 {

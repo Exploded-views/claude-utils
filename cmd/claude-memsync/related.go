@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MarimerLLC/claude-utils/internal/changes"
 	"github.com/MarimerLLC/claude-utils/internal/config"
 	"github.com/MarimerLLC/claude-utils/internal/related"
 	"github.com/MarimerLLC/claude-utils/internal/route"
@@ -564,11 +565,10 @@ func (s *routedSet) syncRelatedInBackground() {
 // owningRepoRemote names (by remote name) the repo that owns project, which is
 // a directory or Claude's folder name for one.
 func (rc *relCtx) owningRepoRemote(project string) (string, bool) {
-	folder := project
-	if abs, err := filepath.Abs(project); err == nil && strings.ContainsAny(project, `/\`) {
-		folder = route.Escape(abs)
+	if project == "" { // no project: not the process cwd, which ProjectFolder("") means
+		return "", false
 	}
-	d := rc.set.Router.Decide(folder)
+	d := rc.set.Router.Decide(changes.ProjectFolder(project))
 	if d.Repo == "" {
 		return "", false
 	}
