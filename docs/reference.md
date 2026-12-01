@@ -101,6 +101,8 @@ Usage of doctor:
     	apps.json entry to mint the GitHub token from, for this run; not saved
   -install-timer
     	write a daily user timer (systemd) or launchd agent for doctor; does not enable it
+  -json
+    	print one JSON document (schema claude-memsync.doctor/1) on stdout instead of text; exit codes are unchanged; see docs/claude-memsync.md
   -org string
     	GitHub org to check (default: config githubOrg, else owner of the remote)
   -routes string

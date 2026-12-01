@@ -484,11 +484,11 @@ func TestDoctorWithHosts_UsesTokenCmdFlag(t *testing.T) {
 	}
 	var out, errb bytes.Buffer
 	sel := repoSel{Config: cfg.Path()}
-	if c := doctorWithHosts(0, sel, tokenFlags{}, "Org", &out, &errb); c != 0 || len(f.calls) != 0 {
+	if c := doctorWithHosts(0, sel, tokenFlags{}, "Org", &out, &errb, nil); c != 0 || len(f.calls) != 0 {
 		t.Fatalf("without a token nothing may be asked: %d %v", c, f.calls)
 	}
 	script := tokScript(t, "echo "+cmdTok)
-	doctorWithHosts(0, sel, tokenFlags{Cmd: script}, "Org", &out, &errb)
+	doctorWithHosts(0, sel, tokenFlags{Cmd: script}, "Org", &out, &errb, nil)
 	if len(f.calls) == 0 {
 		t.Fatalf("--token-cmd must reach the host check: stderr=%s", errb.String())
 	}

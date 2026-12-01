@@ -381,14 +381,16 @@ func runDoctor(args []string) int { return doctorCmd(os.Stdout, os.Stderr, args)
 
 func doctorCmd(stdout, stderr io.Writer, args []string) int {
 	unitBad := false
-	code := doctorCmdInner(stdout, stderr, args, &unitBad)
+	facts := &doctorFacts{}
+	code := doctorCmdInner(stdout, stderr, args, &unitBad, facts)
 	if unitBad && code == 0 {
-		return 1
+		code = 1
 	}
+	facts.write(stdout)
 	return code
 }
 
-func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool) int {
+func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool, facts *doctorFacts) int {
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	org := flags.String("org", "", "GitHub org to check (default: config githubOrg, else owner of the remote)")
@@ -400,7 +402,12 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool) int 
 	timer := flags.Bool("install-timer", false, "write a daily user timer (systemd) or launchd agent for doctor; does not enable it")
 	unitDir := flags.String("unit-dir", "", "with --install-timer: directory to write units into")
 	unattended := flags.Bool("unattended", false, "run without a person at the keyboard (the timer sets this): token commands keep the short timeout and print no prompt text")
+	jsonOut := flags.Bool("json", false, "print one JSON document (schema "+doctorJSONSchema+") on stdout instead of text; exit codes are unchanged; see docs/claude-memsync.md")
 	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if *jsonOut && *timer {
+		fmt.Fprintln(stderr, "doctor: --json does not go with --install-timer")
 		return 2
 	}
 	if *unattended {
@@ -411,17 +418,33 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool) int 
 		fmt.Fprintln(stderr, "doctor:", err)
 		return 2
 	}
+	if *jsonOut {
+		// The per-check text can name repos and hosts: it goes nowhere. The
+		// one document is written by doctorCmd from the facts.
+		facts.json = true
+		stdout, stderr = io.Discard, io.Discard
+	}
 	if *tokenFile != "" {
 		if abs, err := filepath.Abs(*tokenFile); err == nil {
 			*tokenFile = abs // a timer unit must not depend on the working directory
 		}
 	}
 	tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}.apply(&cfg)
-	if w := unitTargetWarning(); w != "" && !*timer {
+	w := unitTargetWarning()
+	if w != "" && !*timer {
 		fmt.Fprintln(stdout, w)
 	}
 	if !*timer {
-		*unitBad = !reportUnitVersion(stderr, unitVersionCheck())
+		r := unitVersionCheck()
+		*unitBad = !reportUnitVersion(stderr, r)
+		// Only a unit that was looked at is reported: not on a host where the
+		// unit is not inspected (not Linux), and not when there is none.
+		if r.Inspected || r.Unreadable {
+			facts.set(idServiceAutostart, w != "")
+		}
+		if r.Inspected {
+			facts.set(idUnitVersion, !r.OK)
+		}
 	}
 	if *timer {
 		o, err := orgFor(cfg, *org)
@@ -450,11 +473,13 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool) int 
 	if *cfgPath == "" {
 		if path, ok, err := resolveRoutesPath(*routes); err != nil {
 			fmt.Fprintln(stderr, "doctor:", err)
+			facts.set(idReposPrivate, true) // the check could not be made
 			return 1
 		} else if ok {
 			set, err := loadRouted(path)
 			if err != nil {
 				fmt.Fprintln(stderr, "doctor:", err)
+				facts.set(idReposPrivate, true)
 				return 1
 			}
 			if *tokenFile != "" || *tokenCmd != "" || *ghApp != "" {
@@ -463,10 +488,10 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool) int 
 					set.Cfgs[n] = c
 				}
 			}
-			return doctorWithHosts(routedDoctor(set, *org, stdout, stderr), repoSel{Routes: *routes}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr)
+			return doctorWithHosts(routedDoctor(set, *org, stdout, stderr), repoSel{Routes: *routes}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr, facts)
 		}
 	}
-	return doctorWithHosts(doctorRun(cfg, *org, stdout, stderr), repoSel{Config: *cfgPath}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr)
+	return doctorWithHosts(doctorRun(cfg, *org, stdout, stderr), repoSel{Config: *cfgPath}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr, facts)
 }
 
 // tokenFlags are the one-run token sources typed on a command line:
@@ -497,8 +522,10 @@ func (tf tokenFlags) apply(cfg *config.Config) {
 // one-line summary of stale and expired hosts, and the check-key capacity
 // warning. Both are silent when there is nothing to say. A check that cannot
 // be made (the token cannot read deploy keys) is noted on stderr and never
-// changes the exit code.
-func doctorWithHosts(code int, sel repoSel, tf tokenFlags, org string, stdout, stderr io.Writer) int {
+// changes the exit code. It also records the repo check and the host checks it
+// makes in facts (nil: not recorded).
+func doctorWithHosts(code int, sel repoSel, tf tokenFlags, org string, stdout, stderr io.Writer, facts *doctorFacts) int {
+	facts.set(idReposPrivate, code != 0)
 	if code != 0 {
 		return code
 	}
@@ -520,6 +547,7 @@ func doctorWithHosts(code int, sel repoSel, tf tokenFlags, org string, stdout, s
 		fmt.Fprintln(stderr, "doctor: hosts not checked:", err)
 		return code
 	}
+	recordHostFacts(facts, rep)
 	if s := rep.Summary(); s != "" {
 		fmt.Fprintln(stdout, s)
 	}
