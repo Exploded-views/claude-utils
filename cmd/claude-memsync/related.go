@@ -565,6 +565,9 @@ func (s *routedSet) syncRelatedInBackground() {
 // owningRepoRemote names (by remote name) the repo that owns project, which is
 // a directory or Claude's folder name for one.
 func (rc *relCtx) owningRepoRemote(project string) (string, bool) {
+	if project == "" { // no project: not the process cwd, which ProjectFolder("") means
+		return "", false
+	}
 	d := rc.set.Router.Decide(changes.ProjectFolder(project))
 	if d.Repo == "" {
 		return "", false
