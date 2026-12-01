@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MarimerLLC/claude-utils/internal/agecrypt"
 	"github.com/MarimerLLC/claude-utils/internal/config"
@@ -31,6 +33,7 @@ type finishPlan struct {
 	attrs    []agecrypt.AttrsFile // the .gitattributes files, when they differ from the pin
 	attrsAt  string               // the last commit that touched them
 	attrsNew bool                 // they differ from the pinned state (committed)
+	relab    map[string]string    // key -> its old label, for a key whose label changed
 	notIn    bool                 // this host's key is not a recipient yet
 	ran      bool
 	accepted bool
@@ -97,10 +100,11 @@ func finishDigest(plans []*finishPlan) string {
 		for _, r := range p.gone { // sorted by key
 			fmt.Fprintf(h, "gone %q %q\n", r.Key, goneLabel(r, p.cfg.RecoveryRecipients))
 		}
-		if p.attrsNew {
-			for _, f := range p.attrs {
-				fmt.Fprintf(h, "attrs %q %s\n", f.Path, f.Hash)
-			}
+		// The attributes state is bound for every pending repo, changed or not,
+		// so deleting every .gitattributes cannot leave the digest as it was.
+		fmt.Fprintf(h, "attrs changed=%t files=%d\n", p.attrsNew, len(p.attrs))
+		for _, f := range p.attrs {
+			fmt.Fprintf(h, "attrs %q %s\n", f.Path, f.Hash)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
@@ -109,7 +113,7 @@ func finishDigest(plans []*finishPlan) string {
 // finishSnapshot brings one repo up to date with origin and reads its pending
 // recipient set. Called with the repo's lock held. A problem blocks every repo.
 func finishSnapshot(p *finishPlan) {
-	p.pending, p.list, p.gone, p.attrs, p.attrsNew, p.attrsAt, p.notIn, p.problem = false, nil, nil, nil, false, "", false, ""
+	p.pending, p.list, p.gone, p.attrs, p.attrsNew, p.attrsAt, p.notIn, p.problem, p.relab = false, nil, nil, nil, false, "", false, "", nil
 	repo := gitwt.New(p.cfg.SyncDir)
 	if err := agecrypt.SyncFromOrigin(repo); err != nil {
 		p.problem = fmt.Sprintf("cannot sync (%v)", err)
@@ -147,19 +151,78 @@ func finishSnapshot(p *finishPlan) {
 	if u, _ := agecrypt.Unreviewed(repo); !u {
 		return // nothing pending: left alone
 	}
-	if ch, changed := agecrypt.AttrsChanged(repo); changed {
-		if ch.Uncommitted {
-			p.problem = fmt.Sprintf("uncommitted .gitattributes change (review `git -C %s diff -- .gitattributes` and `git -C %s status`, commit or discard it, then run this again)", repo.Dir, repo.Dir)
+	// Everything below that the table prints comes from the remote: refuse
+	// control, format and bidi characters before anything is shown.
+	files, ferr := agecrypt.AttrsFiles(repo)
+	if ferr != nil {
+		p.problem = fmt.Sprintf("cannot read the .gitattributes files (%v)", ferr)
+		return
+	}
+	for _, f := range files {
+		if !printableText(f.Path) {
+			p.problem = fmt.Sprintf("unprintable text from the remote (in a .gitattributes path: %q)", f.Path)
 			return
 		}
-		files, ferr := agecrypt.AttrsFiles(repo)
-		if ferr != nil {
-			p.problem = fmt.Sprintf("cannot read the .gitattributes files (%v)", ferr)
+	}
+	for _, r := range list {
+		if !printableText(r.Desc) || !printableText(r.Label) {
+			p.problem = fmt.Sprintf("unprintable text from the remote (in a recipient label: %q)", r.Desc+" "+r.Label)
 			return
 		}
-		p.attrs, p.attrsNew, p.attrsAt = files, true, ch.Commit
+	}
+	for _, r := range gone {
+		if !printableText(r.Label) {
+			p.problem = fmt.Sprintf("unprintable text from the remote (in a pinned label: %q)", r.Label)
+			return
+		}
+	}
+	ch, changed := agecrypt.AttrsChanged(repo)
+	if changed && ch.Uncommitted {
+		p.problem = fmt.Sprintf("uncommitted .gitattributes change (review `git -C %s diff -- .gitattributes` and `git -C %s status`, commit or discard it, then run this again)", repo.Dir, repo.Dir)
+		return
+	}
+	if !printableText(ch.Commit) {
+		p.problem = fmt.Sprintf("unprintable text from the remote (in a commit name: %q)", ch.Commit)
+		return
+	}
+	p.attrs, p.attrsNew, p.attrsAt = files, changed, ch.Commit
+	p.relab = map[string]string{}
+	goneBy := map[string]agecrypt.RemovedRecipient{}
+	for _, g := range gone {
+		goneBy[g.Key] = g
+	}
+	for _, r := range list {
+		if g, ok := goneBy[r.Key]; ok && r.New {
+			p.relab[r.Key] = goneLabel(g, p.cfg.RecoveryRecipients)
+		}
 	}
 	p.pending, p.list, p.gone = true, list, gone
+}
+
+// printableText is false for text that must not reach a terminal: invalid
+// UTF-8, and any control, format (bidi included), unassigned or private-use
+// character, or a space other than ' '.
+func printableText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r != ' ' && !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanText is s with every character printableText refuses shown as '?', for
+// text that may carry something the remote wrote (a git error, say).
+func cleanText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || (r != ' ' && !unicode.IsPrint(r)) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 // joinFinish is `join finish --all [--confirm <digest>]`, run on the new host
@@ -261,10 +324,22 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 			repo := gitwt.New(p.cfg.SyncDir)
 			if err := recipientsAcceptor(p.cfg)(repo); err != nil {
 				stopped, p.failed = p.name, true
-				if u, _ := agecrypt.Unreviewed(repo); !u {
+				// Say what the pin really is now: PinCurrent writes the recipients
+				// pin, then the attributes pin, and the re-encryption comes last.
+				left, removed, perr := agecrypt.PendingRecipients(repo)
+				recipientsMoved := perr == nil && removed == 0
+				for _, r := range left {
+					recipientsMoved = recipientsMoved && !r.New
+				}
+				u, _ := agecrypt.Unreviewed(repo)
+				switch {
+				case recipientsMoved && !u:
 					p.pinMoved = true
 					p.status = fmt.Sprintf("pinned, but the re-encryption failed (%v): the pin moved and HEAD is still encrypted to the old set; check `claude-memsync status` before syncing", err)
-				} else {
+				case recipientsMoved:
+					p.pinMoved = true
+					p.status = fmt.Sprintf("the recipients pin moved but the attributes pin was not written (%v); review this repo, then run `claude-memsync recipients accept --yes --repo %s`", err, p.name)
+				default:
 					p.status = fmt.Sprintf("refused (%v)", err)
 				}
 				continue
@@ -297,7 +372,7 @@ func joinFinish(stdout, stderr io.Writer, sel repoSel, all bool, confirm string)
 			}
 		}
 		printFinishLines(stdout, plans)
-		fmt.Fprintf(stderr, "join finish --all: %v\n", err)
+		fmt.Fprintf(stderr, "join finish --all: %s\n", cleanText(err.Error()))
 		if errors.Is(err, lock.ErrHeld) {
 			fmt.Fprintln(stderr, "the daemon is running on a sync dir; run `claude-memsync stop`, then this command, then `claude-memsync start`")
 		}
@@ -398,7 +473,7 @@ func printFinishLines(w io.Writer, plans []*finishPlan) {
 		if st == "" {
 			st = "nothing pending (skipped)"
 		}
-		fmt.Fprintf(w, "%s: %s\n", p.name, st)
+		fmt.Fprintf(w, "%s: %s\n", p.name, cleanText(st))
 	}
 }
 
@@ -415,7 +490,9 @@ func printFinishTable(w io.Writer, plans []*finishPlan) {
 		sort.Slice(rs, func(i, k int) bool { return rs[i].Fingerprint < rs[k].Fingerprint })
 		for _, r := range rs {
 			var tags []string
-			if r.New {
+			if old, ok := p.relab[r.Key]; ok {
+				tags = append(tags, "relabelled (was "+old+")")
+			} else if r.New {
 				tags = append(tags, "new")
 			}
 			if r.Own {
@@ -424,6 +501,9 @@ func printFinishTable(w io.Writer, plans []*finishPlan) {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.name, agecrypt.GroupFingerprint(r.Fingerprint), finishLabel(r, p.cfg.RecoveryRecipients), strings.Join(tags, ", "))
 		}
 		for _, r := range p.gone {
+			if _, ok := p.relab[r.Key]; ok {
+				continue // shown once, on the key's own row
+			}
 			fmt.Fprintf(w, "%s\t%s\t%s\tremoved (pinned, gone upstream)\n", p.name, agecrypt.GroupFingerprint(r.Fingerprint), goneLabel(r, p.cfg.RecoveryRecipients))
 		}
 	}
@@ -436,6 +516,9 @@ func printFinishTable(w io.Writer, plans []*finishPlan) {
 			at = ", last changed in " + p.attrsAt
 		}
 		fmt.Fprintf(w, "%s: .gitattributes differs from the state pinned with the recipients (committed%s); review it with `git -C %s log -p -- .gitattributes`. It is expected on a first join (the repo's own filter lines arrive with the first pull); anywhere else find out who changed it\n", p.name, at, p.cfg.SyncDir)
+		if len(p.attrs) == 0 {
+			fmt.Fprintf(w, "%s: no .gitattributes files\n", p.name)
+		}
 		for _, f := range p.attrs {
 			fmt.Fprintf(w, "%s: %s sha256 %s\n", p.name, f.Path, f.Hash[:16])
 		}
@@ -448,6 +531,6 @@ func printFinishTable(w io.Writer, plans []*finishPlan) {
 		if st == "" {
 			st = "nothing pending (skipped)"
 		}
-		fmt.Fprintf(w, "%s: %s\n", p.name, st)
+		fmt.Fprintf(w, "%s: %s\n", p.name, cleanText(st))
 	}
 }

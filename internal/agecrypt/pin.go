@@ -24,12 +24,13 @@ const (
 	pinAttrsFile = "memage-pinned-attrs"
 )
 
-// attrsDigest hashes every .gitattributes in the work-tree (tracked or not):
-// a change to any of them is reviewed like a recipients change.
-func attrsDigest(repo *gitwt.Repo) (string, error) {
+// attrsPaths lists, sorted, every .gitattributes of the work-tree (tracked or
+// not). attrsDigest and AttrsFiles both build on it, so what a review shows
+// and binds is always what a pin covers.
+func attrsPaths(repo *gitwt.Repo) ([]string, error) {
 	out, err := repo.RunClean("ls-files", "-z", "-c", "-o", "--exclude-standard")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var names []string
 	for _, p := range strings.Split(out, "\x00") {
@@ -38,6 +39,16 @@ func attrsDigest(repo *gitwt.Repo) (string, error) {
 		}
 	}
 	sort.Strings(names)
+	return names, nil
+}
+
+// attrsDigest hashes every .gitattributes in the work-tree (tracked or not):
+// a change to any of them is reviewed like a recipients change.
+func attrsDigest(repo *gitwt.Repo) (string, error) {
+	names, err := attrsPaths(repo)
+	if err != nil {
+		return "", err
+	}
 	h := sha256.New()
 	for _, p := range names {
 		b, err := os.ReadFile(filepath.Join(repo.Dir, filepath.FromSlash(p)))
@@ -61,17 +72,10 @@ type AttrsFile struct {
 // attrsDigest sees them, so a review can show and bind exactly what a pin of
 // the attributes would cover. A file that cannot be read is left out, as there.
 func AttrsFiles(repo *gitwt.Repo) ([]AttrsFile, error) {
-	out, err := repo.RunClean("ls-files", "-z", "-c", "-o", "--exclude-standard")
+	names, err := attrsPaths(repo)
 	if err != nil {
 		return nil, err
 	}
-	var names []string
-	for _, p := range strings.Split(out, "\x00") {
-		if p == ".gitattributes" || strings.HasSuffix(p, "/.gitattributes") {
-			names = append(names, p)
-		}
-	}
-	sort.Strings(names)
 	var files []AttrsFile
 	for _, p := range names {
 		b, err := os.ReadFile(filepath.Join(repo.Dir, filepath.FromSlash(p)))
