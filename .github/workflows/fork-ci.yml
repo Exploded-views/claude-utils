@@ -201,15 +201,21 @@ jobs:
           bash scripts/lint-blobs.sh --range "$base"
 
   bootstrap-harness:
-    name: scripts/bootstrap_test.sh
+    name: scripts/bootstrap_test.sh (${{ matrix.os }})
     if: github.repository_owner != 'MarimerLLC'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     # The harness (about 560 checks, with daemon, upgrade and unit sections)
     # takes about 44 minutes on ubuntu-latest; 60 is interim. A wall-time budget
-    # and sharding replace it (issue #7).
+    # and sharding replace it (issue #7). The macOS leg runs it too: the stub
+    # launchctl, the canary and the restart cases only mean something where the
+    # real binary asks launchd (never reachable from a developer's Mac).
     timeout-minutes: 60
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -219,9 +225,17 @@ jobs:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
           go-version: '1.27.2'
-      # The harness stubs gh, systemctl, claude, go and ssh-keyscan itself and
-      # runs in a fake HOME. It needs git, python3 and ssh-keygen, all present
-      # on ubuntu-latest, plus the real binaries it is told to use.
+      # The harness stubs gh, systemctl, launchctl, claude, go and ssh-keyscan
+      # itself and runs in a fake HOME. It needs git, python3 and ssh-keygen,
+      # all present on both runners, plus the real binaries it is told to use,
+      # and `timeout` (its upgrade section), which macOS lacks.
+      - name: timeout for the harness (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list coreutils >/dev/null 2>&1 || brew install coreutils
+          mkdir -p "$RUNNER_TEMP/shim"
+          ln -s "$(command -v gtimeout)" "$RUNNER_TEMP/shim/timeout"
+          echo "$RUNNER_TEMP/shim" >>"$GITHUB_PATH"
       - name: build the real binaries
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
