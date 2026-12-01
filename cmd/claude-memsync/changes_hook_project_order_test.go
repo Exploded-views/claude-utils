@@ -46,9 +46,9 @@ func firstWave(t *testing.T, session, cwd string) []string {
 }
 
 func TestHook_ProjectRepoTakesAFirstWaveSlot(t *testing.T) {
-	_, names := projectHost(t, hookRepoParallel+2)
+	_, names, dirOf := projectHost(t, hookRepoParallel+2)
 	project := names[len(names)-1]
-	got := firstWave(t, "s-pf2", projectDir(project))
+	got := firstWave(t, "s-pf2", dirOf(project))
 	want := append([]string{project}, names[:hookRepoParallel-1]...)
 	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -59,12 +59,12 @@ func TestHook_ProjectRepoTakesAFirstWaveSlot(t *testing.T) {
 // With no project, or one no repo owns, the first wave is the first repos in
 // routes order, as before.
 func TestHook_NoOwnedProjectKeepsRoutesOrder(t *testing.T) {
-	_, names := projectHost(t, hookRepoParallel+2)
+	_, names, dirOf := projectHost(t, hookRepoParallel+2)
 	want := strings.Join(names[:hookRepoParallel], ",")
 	if got := strings.Join(firstWave(t, "s-pf3", ""), ","); got != want {
 		t.Errorf("no project: first wave %s, want %s", got, want)
 	}
-	if got := strings.Join(firstWave(t, "s-pf4", projectDir("nobody")), ","); got != want {
+	if got := strings.Join(firstWave(t, "s-pf4", dirOf("nobody")), ","); got != want {
 		t.Errorf("unowned project: first wave %s, want %s", got, want)
 	}
 }
@@ -73,9 +73,9 @@ func TestHook_NoOwnedProjectKeepsRoutesOrder(t *testing.T) {
 // stderr lines stay in target (routes) order, though the project's repo ran
 // first. Three repos, the project's last among them, fail the same way.
 func TestHook_ProjectFirstKeepsStderrInTargetOrder(t *testing.T) {
-	cfgs, names := projectHost(t, hookRepoParallel+2)
+	cfgs, names, dirOf := projectHost(t, hookRepoParallel+2)
 	project := names[len(names)-1]
-	in := hookJSON("s-pf5", projectDir(project), "UserPromptSubmit")
+	in := hookJSON("s-pf5", dirOf(project), "UserPromptSubmit")
 	runHook(t, in, "--hook", "--deadline", "0")
 	broken := []string{"r01", "r05", project}
 	for _, name := range broken { // HEAD names no commit: that repo's report fails
