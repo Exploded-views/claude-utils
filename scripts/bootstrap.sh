@@ -2165,11 +2165,14 @@ print(verdict)' "$ROUTES")" || die "cannot read the registry setting of $ROUTES;
     k="${R_KEYS[$i]}"; cfg="$SYNC_ROOT/$k/config.json"
     if [ -n "$CHECK_APP" ]; then say "  $k: githubApp=$CHECK_APP, recheckTokenCmd=false"
     else say "  $k: recheckTokenCmd=false$([ "$usefile" -eq 1 ] && echo ", githubTokenFile=$tf")"; fi
-    # exit 10 = this config gained or lost a token source (the daemon read the old one at start); a dry run writes nothing
+    # exit 10 = this config gained or lost a token source (the daemon read the old one at start); a dry run writes
+    # nothing. The restart-pending mark is written BEFORE the config, so a run that dies after the config is on disk
+    # still restarts the service on the next re-run (the change is gone from the config by then).
     rc=0
-    python3 -I - "$cfg" "$([ "$usefile" -eq 1 ] && echo "$tf")" "$CHECK_APP" "$DRY_RUN" <<'PY' || rc=$?
+    [ "$DRY_RUN" -eq 1 ] || mkdir_p "$STATE"
+    python3 -I - "$cfg" "$([ "$usefile" -eq 1 ] && echo "$tf")" "$CHECK_APP" "$DRY_RUN" "$STATE/$HOST.restart-pending" <<'PY' || rc=$?
 import json, os, sys
-p, tf, app, dry = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+p, tf, app, dry, pend = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1", sys.argv[5]
 if dry and not os.path.exists(p):
     sys.exit(0)
 d = json.load(open(p))
@@ -2183,9 +2186,14 @@ if app:
     d["githubApp"] = app
 elif tf:
     d["githubTokenFile"] = tf
+changed = [d.get(k) for k in srcs] != before
 if not dry:
-    json.dump(d, open(p, "w"), indent=2)
-sys.exit(10 if [d.get(k) for k in srcs] != before else 0)
+    if changed:
+        with open(pend, "w"):
+            pass
+    with open(p, "w") as f:
+        json.dump(d, f, indent=2)
+sys.exit(10 if changed else 0)
 PY
     case "$rc" in
       0) ;;
@@ -2227,11 +2235,24 @@ DOCTOR_RESULT="not run"
 # restart_service: the token split changed a config under a service this host already had. The daemon reads
 # its config only at start, so held repos stay held until it restarts. A service that is not running is never
 # started here; a dry run says what it would do and does nothing.
+# The need is durable: $STATE/$HOST.restart-pending is written by the token split before it writes a config, and
+# removed only once the service is confirmed running again (or is known not to be running, so the next start
+# reads the new config). A run that dies, or a state nobody can tell, leaves it for the next re-run.
+svc_state_line() { local o; o="$("$BIN/claude-memsync" status 2>/dev/null)" || true; printf '%s' "${o%%$'\n'*}"; }
 restart_service() {
-  local n=0
+  local n=0 ln pend="$STATE/$HOST.restart-pending" manual="check claude-memsync status, then restart it: claude-memsync stop; claude-memsync start"
   if ! guard_ok service_running "$BIN/claude-memsync"; then
-    SERVICE_NOTE="not restarted: it is not confirmed running ($GUARD_WHY)"
-    say "  a token source changed, but the service is not running, so not starting it ($GUARD_WHY); start it yourself when ready: claude-memsync start"
+    ln="$(svc_state_line)"
+    case "$ln" in
+      stopped | "service: not installed")   # known not running: a later start reads the new config
+        SERVICE_NOTE="not restarted: it is not running ($ln); its next start reads the new config"
+        say "  a token source changed, but the service is not running ($ln), so not starting it; start it yourself when ready: claude-memsync start"
+        [ "$DRY_RUN" -eq 1 ] || rm -f -- "$pend"
+        return 0 ;;
+    esac
+    SERVICE_NOTE="NOT restarted: could not tell whether it is running ($GUARD_WHY)"
+    warn "a token source changed, but the service state is unclear ($GUARD_WHY); the daemon reads its config only at start, so it may still hold every privateOnly repo"
+    NEXT_STEPS+=("a token source changed but the service state was unclear: $manual (the next bootstrap re-run tries again)")
     return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -2240,13 +2261,17 @@ restart_service() {
     return 0
   fi
   say "  restarting the service: a token source changed in a config and the daemon reads its config only at start"
-  "$BIN/claude-memsync" stop || die "could not stop the service to restart it; start it with: claude-memsync start"
-  "$BIN/claude-memsync" start || die "stopped the service but could not start it; start it with: claude-memsync start"
+  "$BIN/claude-memsync" stop || die "could not stop the service to restart it; the restart is still pending: $manual"
+  "$BIN/claude-memsync" start || die "stopped the service but could not start it; the restart is still pending: claude-memsync start"
+  sleep 1   # a settle, as the daemon's own restart does: a unit that dies at once must not read as running
   until guard_ok service_running "$BIN/claude-memsync"; do
     n=$((n + 1))
-    [ "$n" -lt 10 ] || die "restarted the service but cannot confirm it is running ($GUARD_WHY); check: claude-memsync status"
+    [ "$n" -lt 10 ] || die "restarted the service but cannot confirm it is running ($GUARD_WHY); the restart is still pending: $manual"
     sleep 1
   done
+  sleep 1
+  guard_ok service_running "$BIN/claude-memsync" || die "the service stopped again right after the restart ($GUARD_WHY); the restart is still pending: $manual"
+  rm -f -- "$pend"
   SERVICE_NOTE="restarted (a token source changed in a config)"
   say "  service restarted and running"
 }
@@ -2259,11 +2284,12 @@ step_service() {
     run "$BIN/claude-memsync" install
     run "$BIN/claude-memsync" start
     mark service
+    [ "$DRY_RUN" -eq 1 ] || rm -f -- "$STATE/$HOST.restart-pending"   # a fresh start reads the configs as they are now
   else
     had=1
     say "  service already installed and started"
   fi
-  if [ "$had" -eq 1 ] && [ "$TOKEN_CFG_CHANGED" -eq 1 ]; then restart_service; fi
+  if [ "$had" -eq 1 ] && { [ "$TOKEN_CFG_CHANGED" -eq 1 ] || [ "$(mark_state restart-pending)" = PRESENT ]; }; then restart_service; fi
   if [ "$DRY_RUN" -eq 0 ]; then
     "$BIN/claude-memsync" status || warn "status reported a problem"
     if "$BIN/claude-memsync" doctor --org "$ORG" "${ORG_TOKEN_ARGS[@]}"; then
