@@ -240,9 +240,14 @@ func (e noTokenError) Is(target error) bool { return target == errNoToken }
 // is nil when no token key was dropped.
 func ignoredTokenError(cfg config.Config) error {
 	cfg = sanitizeCfg(cfg)
+	if cfg.TokenCmdFromFlag {
+		return nil // the user's own --token-cmd failed: config.json is not the cause
+	}
+	cmdRuns := cfg.RecheckTokenCmd == nil || *cfg.RecheckTokenCmd
 	var keys []string
 	for _, k := range cfg.IgnoredKeys {
-		if k == "githubTokenCmd" || k == "githubTokenFile" || k == "githubApp" {
+		// A dropped token command is worth restoring only if the daemon would run it.
+		if (k == "githubTokenCmd" && cmdRuns) || k == "githubTokenFile" || k == "githubApp" {
 			keys = append(keys, k)
 		}
 	}
