@@ -458,7 +458,7 @@ func worstCaseLineBudget() time.Duration {
 func TestRedact_WorstCaseLineBudgetScalesUnderRace(t *testing.T) {
 	want := 2 * time.Second
 	if raceEnabled {
-		want = 20 * time.Second
+		want = 10 * time.Second
 	}
 	if got := worstCaseLineBudget(); got != want {
 		t.Fatalf("budget = %v with race=%v; want %v", got, raceEnabled, want)
