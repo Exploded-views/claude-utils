@@ -1217,7 +1217,7 @@ addpat
 printf 'keep this\n' >"$BASE/outside-target"
 ln -s "$BASE/outside-target" "$(PEND)"
 runboot --host testhost --role homelab --yes
-check "pending (e): a symlinked restart-pending mark is refused: the run dies with a clear error" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -qi 'restart-pending.*symlink\|symlink.*restart-pending'" _ "$OUT"
+check "pending (e): a symlinked restart-pending mark is refused: the run dies with a clear error" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -qiE 'restart-pending.*symlink|symlink.*restart-pending'" _ "$OUT"
 check "pending (e): ... the file the link pointed to is unchanged" bash -c "[ \"\$(cat '$BASE/outside-target')\" = 'keep this' ]"
 check "pending (e): ... the link is still a link, and no config was written first" bash -c "[ -L '$(PEND)' ] && ! grep -rq githubTokenFile '$H/.claudesync.d'"
 # (f) a regular file already there (with other content) is replaced by a rename, and stays a plain file

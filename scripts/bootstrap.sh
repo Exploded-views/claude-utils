@@ -2171,7 +2171,7 @@ print(verdict)' "$ROUTES")" || die "cannot read the registry setting of $ROUTES;
     rc=0
     [ "$DRY_RUN" -eq 1 ] || mkdir_p "$STATE"
     python3 -I - "$cfg" "$([ "$usefile" -eq 1 ] && echo "$tf")" "$CHECK_APP" "$DRY_RUN" "$STATE/$HOST.restart-pending" <<'PY' || rc=$?
-import json, os, sys
+import json, os, stat, sys
 p, tf, app, dry, pend = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1", sys.argv[5]
 if dry and not os.path.exists(p):
     sys.exit(0)
@@ -2189,8 +2189,17 @@ elif tf:
 changed = [d.get(k) for k in srcs] != before
 if not dry:
     if changed:
-        with open(pend, "w"):
-            pass
+        # never through a symlink, never truncating in place: refuse anything but a plain file (or nothing) at the
+        # mark, then make a new file beside it (O_EXCL, O_NOFOLLOW) and rename it over the mark
+        try:
+            st = os.lstat(pend)
+        except FileNotFoundError:
+            st = None
+        if st is not None and not stat.S_ISREG(st.st_mode):
+            sys.exit(11)
+        tmp = "%s.tmp.%d" % (pend, os.getpid())
+        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        os.replace(tmp, pend)
     with open(p, "w") as f:
         json.dump(d, f, indent=2)
 sys.exit(10 if changed else 0)
@@ -2198,6 +2207,7 @@ PY
     case "$rc" in
       0) ;;
       10) TOKEN_CFG_CHANGED=1 ;;
+      11) die "the restart-pending mark $STATE/$HOST.restart-pending is a symlink or not a plain file; refusing to write through it (nothing was written). Look at it, move it aside, and re-run" ;;
       *) die "cannot update the token settings of $cfg (exit $rc)" ;;
     esac
   done
@@ -2238,6 +2248,8 @@ DOCTOR_RESULT="not run"
 # The need is durable: $STATE/$HOST.restart-pending is written by the token split before it writes a config, and
 # removed only once the service is confirmed running again (or is known not to be running, so the next start
 # reads the new config). A run that dies, or a state nobody can tell, leaves it for the next re-run.
+# It is written by rename (never through a symlink: the token split refuses a mark that is not a plain file);
+# clearing it is rm -f of the path, which unlinks a symlink itself and never touches what it points to.
 # svc_state_line: the first line of "claude-memsync status", bounded by the guards' timeout (GUARD_TIMEOUT
 # seconds, polled the way guard_run polls, no timeout(1): macOS lacks it). A hang, a failure or no answer
 # prints nothing, which no caller reads as "stopped", so the mark is kept.
