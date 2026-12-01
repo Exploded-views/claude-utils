@@ -449,6 +449,9 @@ func TestRedact_LongLineWithLongName(t *testing.T) {
 // there on load alone. A quadratic regression on a 65531-char line still
 // costs minutes, far past either budget.
 func worstCaseLineBudget() time.Duration {
+	if raceEnabled {
+		return 20 * time.Second
+	}
 	return 2 * time.Second
 }
 
