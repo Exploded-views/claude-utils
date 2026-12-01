@@ -439,13 +439,11 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool, fact
 		*unitBad = !reportUnitVersion(stderr, r)
 		// Only a unit that was looked at is reported: not on a host where the
 		// unit is not inspected (not Linux), and not when there is none.
-		if _, _, found, lerr := loadUserUnit(); unitGOOS == "linux" {
-			if found || lerr != nil {
-				facts.set(idServiceAutostart, w != "")
-			}
-			if found && lerr == nil {
-				facts.set(idUnitVersion, !r.OK)
-			}
+		if r.Inspected || r.Unreadable {
+			facts.set(idServiceAutostart, w != "")
+		}
+		if r.Inspected {
+			facts.set(idUnitVersion, !r.OK)
 		}
 	}
 	if *timer {

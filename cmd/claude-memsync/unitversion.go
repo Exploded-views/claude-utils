@@ -38,6 +38,10 @@ type checkResult struct {
 	OK     bool
 	Detail string
 	Pieces []unitPiece
+	// Inspected is true when the unit was found and read; Unreadable is true
+	// when it could not be read. Neither is set off Linux or with no unit.
+	Inspected  bool
+	Unreadable bool
 }
 
 // binLinkDirFn is the directory holding the bin/ symlinks; tests replace it.
@@ -314,11 +318,15 @@ func relinkBins(w io.Writer, exe string) error {
 // absent link are not failures.
 func unitVersionCheck() checkResult {
 	r := checkResult{ID: unitVersionID, OK: true}
-	upath, content, ok := readUserUnit()
-	if !ok {
+	upath, content, found, lerr := loadUserUnit()
+	if lerr != nil {
+		r.Unreadable = true
+	}
+	if !found || lerr != nil {
 		r.Detail = "no systemd user unit"
 		return r
 	}
+	r.Inspected = true
 	if c, found := currentCondition(content); found {
 		r.Pieces = append(r.Pieces, unitPiece{"Condition", c})
 	}
