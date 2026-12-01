@@ -43,7 +43,6 @@ func (f *pullFixture) requireNoConflictState(flushErr error) {
 func pullMarkerRel() string { return filepath.ToSlash(filepath.Join(manifestStateDir, pullMarkerFile)) }
 
 type livenessCase struct {
-	name         string
 	seed         map[string]string
 	requireDeny  bool
 	localHeld    string // what the user writes; held back
@@ -59,7 +58,13 @@ const peerLine = "beta edited on peer"
 // remote-tracking ref, so "reached origin" means the push landed.
 func (f *pullFixture) originGit(args ...string) string {
 	f.t.Helper()
-	out, _ := exec.Command("git", append([]string{"--git-dir", f.origin}, args...)...).Output()
+	cmd := exec.Command("git", append([]string{"--git-dir", f.origin}, args...)...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		f.t.Fatalf("git %s against origin failed: %v: %s", strings.Join(args, " "), err, redact(stderr.String()))
+	}
 	return string(out)
 }
 
@@ -69,7 +74,13 @@ func (f *pullFixture) originHasFile(name string) bool {
 	return strings.Contains("\n"+f.originGit("ls-tree", "-r", "--name-only", "main"), "\nprojects/p1/memory/"+name+"\n")
 }
 
+// originShowFile returns the file's content on origin's main, or "" when the
+// file is absent there (a missing file is expected; any other git failure is
+// fatal in originGit).
 func (f *pullFixture) originShowFile(name string) string {
+	if !f.originHasFile(name) {
+		return ""
+	}
 	return f.originGit("show", "main:projects/p1/memory/"+name)
 }
 
@@ -121,7 +132,10 @@ func runHeldBackLiveness(t *testing.T, c livenessCase) {
 		if f.originHasFile("later.md") {
 			t.Errorf("later.md reached origin although requireDenylist blocks every commit (flush err: %v)", err2)
 		}
-		rec, _ := os.ReadFile(filepath.Join(f.loop.Cfg.SyncDir, filepath.FromSlash(heldRecordRel)))
+		rec, rerr := os.ReadFile(filepath.Join(f.loop.Cfg.SyncDir, filepath.FromSlash(heldRecordRel)))
+		if rerr != nil {
+			t.Fatalf("read held-back record: %v", rerr)
+		}
 		if !strings.Contains(string(rec), heldBlocked) {
 			t.Errorf("held-back record lacks the %s marker: %q", heldBlocked, string(rec))
 		}
