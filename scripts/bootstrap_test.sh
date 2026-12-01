@@ -123,10 +123,33 @@ case "$*" in
     if [ "${STUB_OLD_TIMER:-0}" = 1 ]; then printf 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n'; else echo "LoadState=not-found"; fi
     exit 0 ;;
 esac
-# like the real one: the answer is on stdout, the exit status says enabled/active or not
 if [ "${STUB_OLD_TIMER:-0}" = 1 ]; then echo enabled; exit 0; fi
+# the stub service manager (see memsync-wrap): is-active and is-enabled answer from $STUB_DIR/svc.state
+if [ -e "$STUB_DIR/svc.state" ]; then
+  st="$(cat "$STUB_DIR/svc.state")"
+  case "$*" in
+    *is-active*) if [ "$st" = running ]; then echo active; exit 0; fi; echo inactive; exit 3 ;;
+    *is-enabled*) echo enabled; exit 0 ;;
+  esac
+fi
+# like the real one: the answer is on stdout, the exit status says enabled/active or not
 case "$*" in *is-active*) echo inactive ;; *) echo disabled ;; esac
 exit 1
+EOF
+cat >"$STUBS/launchctl" <<'EOF'
+#!/bin/sh
+# the stub service manager on macOS: every call is logged, so the harness can prove the real launchctl was never reached
+echo "launchctl $*" >>"$STUB_DIR/launchctl.log"
+case "$1" in
+  list | print)
+    if [ -e "$STUB_DIR/svc.state" ] && [ "$(cat "$STUB_DIR/svc.state")" = running ]; then
+      printf '{\n\t"Label" = "claude-memsync";\n\t"PID" = 4242;\n\t"LastExitStatus" = 0;\n};\n'
+      exit 0
+    fi
+    echo "Could not find service \"claude-memsync\" in domain for port" >&2
+    exit 113 ;;
+esac
+exit 0
 EOF
 cat >"$STUBS/claude" <<'EOF'
 #!/bin/sh
@@ -160,7 +183,12 @@ cat >"$STUBS/memsync-wrap" <<'EOF'
 echo "$(basename "$0"):$(env | grep -v '^STUB_' | grep -cF -- "$STUB_ORG_TOKEN")" >>"$STUB_DIR/env.log"
 echo "memsync $*" >>"$STUB_DIR/memsync.log"
 case "$1" in
-  install | start | stop | doctor) exit 0 ;;
+  # the stub service manager: its state is the file $STUB_DIR/svc.state (running or stopped; absent = not installed),
+  # which the launchctl and systemctl stubs answer from
+  install) [ -e "$STUB_DIR/svc.state" ] || echo stopped >"$STUB_DIR/svc.state"; exit 0 ;;
+  start) echo running >"$STUB_DIR/svc.state"; exit 0 ;;
+  stop) echo stopped >"$STUB_DIR/svc.state"; exit 0 ;;
+  doctor) exit 0 ;;
   init)
     # init would call the live GitHub API for --private-only; drop it.
     sd=""; prev=""
@@ -1018,6 +1046,12 @@ check "init has age recovery recipient and private-only" has "$STUB_DIR/memsync.
 check "home pinned to infra-homelab" has "$STUB_DIR/memsync.log" 'route home infra-homelab --yes'
 check "claude plugin calls" bash -c "grep -q 'plugin marketplace add .*claude-utils-$SHA' '$STUB_DIR/claude.log' && grep -q 'plugin install memory-notices@claude-utils' '$STUB_DIR/claude.log'"
 check "service install/start/status/doctor" bash -c "grep -q 'memsync install' '$STUB_DIR/memsync.log' && grep -q 'memsync start' '$STUB_DIR/memsync.log' && grep -q 'doctor --org example-org' '$STUB_DIR/memsync.log'"
+# Positive control for the stub service manager: the real binary's `status` (run by the bootstrap's service step)
+# must have asked OUR launchctl on macOS. If the log has no query, the real launchctl may have been reached.
+if [ "$(uname -s)" = Darwin ]; then
+  if has "$STUB_DIR/launchctl.log" '^launchctl (list|print)'; then ok "positive control: the real status asked the stub launchctl"
+  else echo "real launchctl may have been reached: the stub launchctl saw no list/print query from the real status" >&2; bad "positive control: real launchctl may have been reached (the stub launchctl saw no list/print query from the real status)"; fi
+fi
 check "binaries symlinked into ~/.local/bin" [ -L "$H/.local/bin/claude-memsync" ]
 check "no client/orch names anywhere" bash -c "! grep -rIiE 'mem-(client|orch)|orch-' '$H/.config' '$H/.ssh/config' '$STUB_DIR/gh.log' '$STUB_DIR/memsync.log'"
 check "dummy token never on disk" bash -c "! grep -rIl -- '$TOKEN' '$H' '$STUB_DIR/gh.log' '$STUB_DIR/memsync.log' '$STUB_DIR/claude.log'"
@@ -1082,6 +1116,41 @@ d=json.load(open(sys.argv[1])); assert d["recheckTokenCmd"] is False and d["gith
 check "no org token file/command saved in a daemon-read config" bash -c "! grep -rIlE 'githubTokenCmd|orgtoken' '$H/.claudesync.d'"
 check "PAT file untouched" bash -c "[ \"\$(cat '$H/.config/claude-memsync/github-token')\" = pat-not-the-gh-token ]"
 check "PAT case: gh token not in any config" bash -c "! grep -rIl -- '$TOKEN' '$H/.claudesync.d' '$H/.config'"
+
+echo "--- token split: a changed token source restarts a running service (stop, then start), and only then"
+svcseq() { grep -E '^memsync (start|stop)$' "$STUB_DIR/memsync.log" | tr '\n' ' ' || true; }
+addpat() { mkdir -p "$H/.config/claude-memsync"; printf 'pat-not-the-gh-token\n' >"$H/.config/claude-memsync/github-token"; chmod 600 "$H/.config/claude-memsync/github-token"; }
+newhome rs1
+runboot --host testhost --role homelab --yes
+check "restart: the first run starts the stub service once and never stops it" [ "$(svcseq)" = "memsync start " ]
+check "restart: the first run leaves the stub service running" [ "$(cat "$STUB_DIR/svc.state")" = running ]
+addpat
+runboot --host testhost --role homelab --yes
+check "restart: a re-run with a newly added token file exits 0" [ "$RC" -eq 0 ]
+check "restart: ... and records exactly one stop and one start, in that order" [ "$(svcseq)" = "memsync start memsync stop memsync start " ]
+check "restart: ... leaves the service running, and says it was restarted" bash -c "[ \"\$(cat '$STUB_DIR/svc.state')\" = running ] && printf '%s\n' \"\$1\" | grep -qF 'service restarted and running'" _ "$OUT"
+check "restart: ... and the summary says so" bash -c "printf '%s\n' \"\$1\" | sed -n '/== j. Summary/,\$p' | grep -qF 'restarted'" _ "$OUT"
+runboot --host testhost --role homelab --yes
+check "restart: a re-run with nothing changed records no restart" [ "$(svcseq)" = "memsync start memsync stop memsync start " ]
+check "restart: ... and does not say it restarted" bash -c "! printf '%s\n' \"\$1\" | grep -qF 'restarting the service'" _ "$OUT"
+rm -f "$H/.config/claude-memsync/github-token"
+runboot --host testhost --role homelab --yes
+check "restart: a re-run that loses its token file (the source is removed) restarts once more" [ "$(svcseq)" = "memsync start memsync stop memsync start memsync stop memsync start " ]
+newhome rs2
+runboot --host testhost --role homelab --yes
+addpat
+runboot --host testhost --role homelab --dry-run
+check "restart: a dry run with a newly added token file exits 0" [ "$RC" -eq 0 ]
+check "restart: ... records no stop or start, and prints the would-restart line" bash -c "[ \"\$1\" = 'memsync start ' ] && printf '%s\n' \"\$2\" | grep -qF 'would restart the service'" _ "$(svcseq)" "$OUT"
+check "restart: ... and changes no config" bash -c "! grep -rq githubTokenFile '$H/.claudesync.d'"
+newhome rs3
+runboot --host testhost --role homelab --yes
+printf 'stopped\n' >"$STUB_DIR/svc.state"
+addpat
+runboot --host testhost --role homelab --yes
+check "restart: a service that was not running is not started (no stop, no start)" [ "$(svcseq)" = "memsync start " ]
+check "restart: ... it stays stopped, and the run says it did not start it" bash -c "[ \"\$(cat '$STUB_DIR/svc.state')\" = stopped ] && printf '%s\n' \"\$1\" | grep -qF 'not starting it'" _ "$OUT"
+check "restart: ... and the config still gained the token file" bash -c "grep -rq githubTokenFile '$H/.claudesync.d'"
 
 echo "--- org token"
 newhome ot1
