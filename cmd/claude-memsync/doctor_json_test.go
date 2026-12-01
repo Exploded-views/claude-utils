@@ -334,6 +334,28 @@ func TestDoctorJSON_UnitChecksOnlyWhenInspected(t *testing.T) {
 	})
 }
 
+// A unit that is there but cannot be read (here the unit path is a directory,
+// so the read fails with something other than not-exist, with or without root)
+// is a warning for service-autostart. unit-version is absent: the unit was not
+// inspected. Exit codes stay as in text mode.
+func TestDoctorJSON_UnreadableUnitWarnsAutostartOmitsUnitVersion(t *testing.T) {
+	_, cfg := djHostEnv(t)
+	upath, _ := unitEnv(t, "")
+	if err := os.Mkdir(upath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text, js, out, _ := djRun(t, "--config", cfg.Path())
+	if text != 0 || js != text {
+		t.Fatalf("exit text %d json %d", text, js)
+	}
+	d := djDecode(t, out)
+	d.want(t, "service-autostart", "warn", "reinstall-service")
+	if c, ok := d.get("unit-version"); ok {
+		t.Errorf("unit-version was not inspected but is reported: %+v", c)
+	}
+	d.want(t, "repos-private", "pass", "")
+}
+
 func TestDoctorJSON_ConfigErrorAndTimerPrintNoDocument(t *testing.T) {
 	djHostEnv(t)
 	bad := filepath.Join(t.TempDir(), "config.json")
