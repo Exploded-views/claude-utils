@@ -1210,6 +1210,24 @@ runboot --host testhost --role homelab --yes
 check "pending (d): an unreadable restart-pending mark makes the run die (non-zero), not skip the restart silently" [ "$RC" -ne 0 ]
 check "pending (d): ... and the error carries the manual steps: check status, then stop; start" bash -c "printf '%s\n' \"\$1\" | grep -qF 'claude-memsync stop; claude-memsync start' && printf '%s\n' \"\$1\" | grep -qF 'claude-memsync status'" _ "$OUT"
 check "pending (d): ... and the service was neither stopped nor started" [ "$(svcseq)" = "memsync start " ]
+# (e) the mark is never written through a symlink: a link to a file outside the state dir is refused, the target untouched
+newhome rb5
+runboot --host testhost --role homelab --yes
+addpat
+printf 'keep this\n' >"$BASE/outside-target"
+ln -s "$BASE/outside-target" "$(PEND)"
+runboot --host testhost --role homelab --yes
+check "pending (e): a symlinked restart-pending mark is refused: the run dies with a clear error" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -qi 'restart-pending.*symlink\|symlink.*restart-pending'" _ "$OUT"
+check "pending (e): ... the file the link pointed to is unchanged" bash -c "[ \"\$(cat '$BASE/outside-target')\" = 'keep this' ]"
+check "pending (e): ... the link is still a link, and no config was written first" bash -c "[ -L '$(PEND)' ] && ! grep -rq githubTokenFile '$H/.claudesync.d'"
+# (f) a regular file already there (with other content) is replaced by a rename, and stays a plain file
+newhome rb6
+runboot --host testhost --role homelab --yes
+rm -f "$H/.local/state/claude-memsync-bootstrap/testhost.plugin"
+printf 'other content\n' >"$(PEND)"
+addpat
+STUB_CLAUDE_FAIL=1 runboot --host testhost --role homelab --yes
+check "pending (f): a regular mark with other content is replaced, not refused: the run got as far as the plugin step (and died there)" bash -c "[ $RC -ne 0 ] && grep -rq githubTokenFile '$H/.claudesync.d' && [ -f '$(PEND)' ] && [ ! -L '$(PEND)' ]"
 
 echo "--- org token"
 newhome ot1
