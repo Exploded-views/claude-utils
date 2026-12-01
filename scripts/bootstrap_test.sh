@@ -1202,6 +1202,14 @@ runboot --host testhost --role homelab --yes
 addpat
 runboot --host testhost --role homelab --dry-run
 check "pending (c): a dry run that sees a token source change writes no mark" [ ! -e "$(PEND)" ]
+# (d) a mark that cannot be read is not "no mark": the run dies with the manual restart steps instead of skipping the restart
+newhome rb4
+runboot --host testhost --role homelab --yes
+ln -s "$BASE/no-such-dir/restart-pending" "$(PEND)"   # a dangling symlink: the mark's state cannot be told
+runboot --host testhost --role homelab --yes
+check "pending (d): an unreadable restart-pending mark makes the run die (non-zero), not skip the restart silently" [ "$RC" -ne 0 ]
+check "pending (d): ... and the error carries the manual steps: check status, then stop; start" bash -c "printf '%s\n' \"\$1\" | grep -qF 'claude-memsync stop; claude-memsync start' && printf '%s\n' \"\$1\" | grep -qF 'claude-memsync status'" _ "$OUT"
+check "pending (d): ... and the service was neither stopped nor started" [ "$(svcseq)" = "memsync start " ]
 
 echo "--- org token"
 newhome ot1
