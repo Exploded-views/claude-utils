@@ -1114,6 +1114,47 @@ the remote. `--token-file` names a file holding the GitHub token for this run, a
 `~/Library/LaunchAgents` (override with `--unit-dir`). It does not enable it;
 it prints the command. The timer needs `githubTokenFile`, and runs `doctor --unattended`, so it never waits for a password manager (10 s limit, no prompt text).
 
+#### `doctor --json`
+
+`claude-memsync doctor --json` prints one JSON document on stdout in place of
+the text output, for tools that read doctor's findings (such as crewkit's
+doctor). Exit codes are exactly those of the text mode. It is refused (exit 2)
+with `--install-timer`. Nothing else is printed to stdout, and the per-check
+text (which can name repos and hosts) goes nowhere; a failure before any check
+runs (an unreadable config) is reported on stderr with its exit code and no
+document.
+
+```json
+{"schema":"claude-memsync.doctor/1","checks":[
+  {"id":"unit-version","result":"fail","summary":"the unit, its ExecStart and the bin link name different builds","fix":"reinstall-service"}
+]}
+```
+
+- `schema` is `claude-memsync.doctor/1`. A new check id or a new `fix` id adds
+  to `/1`; a changed field, meaning or removed id is `/2`. Readers should
+  ignore ids they do not know.
+- Each check has `id`, `result` (`pass`, `warn` or `fail`), `summary` and, where
+  a fix exists, `fix`. `summary` and `fix` come from a fixed catalog in the
+  binary, never from a sync repo, a remote or the host: no paths, host labels,
+  repo names, remote text, keys or tokens are ever printed.
+- Checks that were not made are absent, never `pass`: the host checks need the
+  repo check to pass and the host registry to be readable.
+
+| id | result | what it checks | fix |
+| --- | --- | --- | --- |
+| `service-autostart` | `pass`, `warn` | the installed user unit starts at boot (`WantedBy=default.target` and its link). `warn` also when the unit cannot be read. Does not change the exit code. | `reinstall-service` |
+| `unit-version` | `pass`, `fail` | the unit's `ConditionFileIsExecutable=`, its `ExecStart=` and the `bin/` link name the same build. `fail` exits 1. | `reinstall-service` |
+| `repos-private` | `pass`, `fail` | every `mem-*` repo in the org, and each repo this host joined, is private and allowed; `fail` also when it cannot be checked (no token, API error). | none |
+| `hosts-stale` | `pass`, `warn` | no host is stale or expired. | none |
+| `check-key-capacity` | `pass`, `warn` | no check App is near GitHub's deploy-key limit. | none |
+
+Fix ids: `reinstall-service` means re-run `claude-memsync install`.
+
+The paused rebase, refused pull, foreign writer, parked files, from-remote copies,
+unfinished rekey and old identity dir states named in the issue are not checks
+`doctor` makes today, so they have no id yet; each will be added as its own
+check id.
+
 Remotes must also be on the allowed git host: `github.com`, or `githubHost`
 (or the host of `githubApiUrl`) for GitHub Enterprise. https must name it
 directly; ssh forms, including aliases like `gh-mem-personal`, are resolved with
