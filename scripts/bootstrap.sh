@@ -2238,7 +2238,24 @@ DOCTOR_RESULT="not run"
 # The need is durable: $STATE/$HOST.restart-pending is written by the token split before it writes a config, and
 # removed only once the service is confirmed running again (or is known not to be running, so the next start
 # reads the new config). A run that dies, or a state nobody can tell, leaves it for the next re-run.
-svc_state_line() { local o; o="$("$BIN/claude-memsync" status 2>/dev/null)" || true; printf '%s' "${o%%$'\n'*}"; }
+# svc_state_line: the first line of "claude-memsync status", bounded by the guards' timeout (GUARD_TIMEOUT
+# seconds, polled the way guard_run polls, no timeout(1): macOS lacks it). A hang, a failure or no answer
+# prints nothing, which no caller reads as "stopped", so the mark is kept.
+svc_state_line() {
+  local f pid n=0 lim=$((GUARD_TIMEOUT * 20)) o=""
+  f="$(mktemp "${TMPDIR:-/tmp}/svcstate.XXXXXX")" || return 0
+  "$BIN/claude-memsync" status >"$f" 2>/dev/null </dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$n" -ge "$lim" ]; then kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.05
+    n=$((n + 1))
+  done
+  wait "$pid" 2>/dev/null || true
+  IFS= read -r o <"$f" || true
+  rm -f -- "$f"
+  printf '%s' "$o"
+}
 restart_service() {
   local n=0 ln pend="$STATE/$HOST.restart-pending" manual="check claude-memsync status, then restart it: claude-memsync stop; claude-memsync start"
   if ! guard_ok service_running "$BIN/claude-memsync"; then
@@ -2279,7 +2296,7 @@ restart_service() {
 step_service() {
   step "i. Service"
   say "  Note: install and start may need you to approve the action in the Claude session."
-  local had=0
+  local had=0 pend=ABSENT
   if ! done_p service; then
     run "$BIN/claude-memsync" install
     run "$BIN/claude-memsync" start
@@ -2288,8 +2305,10 @@ step_service() {
   else
     had=1
     say "  service already installed and started"
+    # an unreadable mark is not "no mark": die, with the manual steps, rather than skip a restart that may be pending
+    pend="$(mark_state restart-pending)" || die "cannot read the restart-pending mark in $STATE, so cannot tell whether the service still needs a restart; check claude-memsync status, then restart it: claude-memsync stop; claude-memsync start"
   fi
-  if [ "$had" -eq 1 ] && { [ "$TOKEN_CFG_CHANGED" -eq 1 ] || [ "$(mark_state restart-pending)" = PRESENT ]; }; then restart_service; fi
+  if [ "$had" -eq 1 ] && { [ "$TOKEN_CFG_CHANGED" -eq 1 ] || [ "$pend" = PRESENT ]; }; then restart_service; fi
   if [ "$DRY_RUN" -eq 0 ]; then
     "$BIN/claude-memsync" status || warn "status reported a problem"
     if "$BIN/claude-memsync" doctor --org "$ORG" "${ORG_TOKEN_ARGS[@]}"; then
