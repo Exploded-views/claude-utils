@@ -182,7 +182,7 @@ func guardRemote(cfg config.Config) error {
 		return err
 	}
 	if c == nil {
-		return errNoToken
+		return noTokenFor(cfg)
 	}
 	return c.CheckRemote(cfg.RemoteURL)
 }
@@ -233,6 +233,39 @@ type noTokenError struct{ msg string }
 func (e noTokenError) Error() string        { return e.msg }
 func (e noTokenError) Is(target error) bool { return target == errNoToken }
 
+// ignoredTokenError is the no-token error for a config whose token keys were
+// dropped because config.json is not trusted (owner, mode or tracked by git):
+// setting them again in the same file would change nothing, so the message
+// says they were ignored and why. It is built from the sanitized config, and
+// is nil when no token key was dropped.
+func ignoredTokenError(cfg config.Config) error {
+	cfg = sanitizeCfg(cfg)
+	if cfg.TokenCmdFromFlag {
+		return nil // the user's own --token-cmd failed: config.json is not the cause
+	}
+	cmdRuns := cfg.RecheckTokenCmd == nil || *cfg.RecheckTokenCmd
+	var keys []string
+	for _, k := range cfg.IgnoredKeys {
+		// A dropped token command is worth restoring only if the daemon would run it.
+		if (k == "githubTokenCmd" && cmdRuns) || k == "githubTokenFile" || k == "githubApp" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return noTokenError{"no GitHub token the daemon can use: " + strings.Join(keys, ", ") + " in config.json were ignored because config.json is not trusted (" + cfg.IgnoredWhy + "); fix that, pass the value as a flag, or set a token in the service's environment (githubTokenEnv, default " + ghguard.DefaultTokenEnv + "), then restart the service"}
+}
+
+// noTokenFor is errNoToken, or the message of ignoredTokenError when config.json
+// was not trusted.
+func noTokenFor(cfg config.Config) error {
+	if err := ignoredTokenError(cfg); err != nil {
+		return err
+	}
+	return errNoToken
+}
+
 const noTokenSources = "set githubApp (a check App), githubTokenFile, or a token in the service's environment (githubTokenEnv, default MEMSYNC_GITHUB_TOKEN), then restart the service"
 
 func noTokenCmdOff(hasCmd bool) error {
@@ -247,6 +280,7 @@ var errNotAPIVerified = errors.New("no GitHub token source the daemon can use, s
 // privateCheck runs the private-only check and reports whether the API was
 // asked (false with a nil error only when privateOnly is off).
 func privateCheck(cfg config.Config, logf func(format string, args ...any)) (bool, error) {
+	cfg = sanitizeCfg(cfg)
 	hasCmd := len(cfg.GitHubTokenCmd) > 0
 	cfg = cfg.ForDaemon()
 	if !cfg.PrivateOnly {
@@ -265,6 +299,9 @@ func privateCheck(cfg config.Config, logf func(format string, args ...any)) (boo
 	if c == nil {
 		if tokenSourceConfigured(cfg) {
 			return false, errSourceGaveNoToken
+		}
+		if err := ignoredTokenError(cfg); err != nil {
+			return false, err
 		}
 		if cfg.RecheckTokenCmd != nil && !*cfg.RecheckTokenCmd {
 			return false, noTokenCmdOff(hasCmd)
@@ -320,7 +357,7 @@ func doctorRunJoined(cfg config.Config, org string, joined []string, out, errw i
 		return 1
 	}
 	if c == nil {
-		fmt.Fprintln(errw, "doctor:", errNoToken)
+		fmt.Fprintln(errw, "doctor:", noTokenFor(cfg))
 		return 1
 	}
 	org, err = orgFor(cfg, org)
@@ -584,7 +621,7 @@ func repoCreateRun(cfg config.Config, org, name string, out, errw io.Writer) int
 		return 1
 	}
 	if c == nil {
-		fmt.Fprintln(errw, "repo create:", errNoToken)
+		fmt.Fprintln(errw, "repo create:", noTokenFor(cfg))
 		return 1
 	}
 	org, err = orgFor(cfg, org)

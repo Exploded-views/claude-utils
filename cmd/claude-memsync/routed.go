@@ -696,8 +696,15 @@ func clearHeld(syncDir string) {
 	}
 }
 
+// deadLoopMarker starts the reason in .state/loop-failed for a loop that died.
+// The supervisor writes it ahead of the error text, so an error that happens
+// to start with heldMarker is still recorded as a dead loop, never as a hold.
+const deadLoopMarker = "died: "
+
 // isHeldRecord says a loop-failed record is a hold: its reason, right after
-// the timestamp, starts with heldMarker.
+// the timestamp, starts with heldMarker. Only awaitPrivate writes that; a dead
+// loop's reason starts with deadLoopMarker. A record that nothing marks (an
+// older build's) is judged by heldMarker, so a hold survives an upgrade.
 func isHeldRecord(b []byte) bool {
 	_, reason, ok := strings.Cut(string(b), " ")
 	return ok && strings.HasPrefix(reason, heldMarker)
@@ -715,18 +722,24 @@ var (
 func loopFailedPath(syncDir string) string { return filepath.Join(syncDir, ".state", "loop-failed") }
 
 // loopFailedLine is the status line for a loop-failed record: a repo held by
-// the private-only check, or a loop that died.
+// the private-only check, or a loop that died. The record is state-file text,
+// so it goes through oneLine: no control or format character reaches the
+// terminal.
 func loopFailedLine(b []byte) string {
+	rec := oneLine(string(b), loopFailedLineMax)
 	if isHeldRecord(b) {
 		_, reason, _ := strings.Cut(string(b), " ")
 		if strings.HasPrefix(reason, heldMarker+errHeldEarlier.Error()) {
 			// privateOnly is off: no re-check can release it.
-			return "held, released by hand only: " + strings.TrimSpace(string(b))
+			return "held, released by hand only: " + rec
 		}
-		return "waiting for the private-only check, re-checking with backoff: " + strings.TrimSpace(string(b))
+		return "waiting for the private-only check, re-checking with backoff: " + rec
 	}
-	return "loop stopped, restarting with backoff: " + strings.TrimSpace(string(b))
+	return "loop stopped, restarting with backoff: " + rec
 }
+
+// loopFailedLineMax caps the record text status prints.
+const loopFailedLineMax = 1000
 
 func superviseLoop(ctx context.Context, loop *syncpkg.Loop, recheck func()) {
 	superviseLoopWith(ctx, loop, recheck, runLoop, loopBackoffMin)
@@ -755,7 +768,7 @@ func superviseLoopWith(ctx context.Context, loop *syncpkg.Loop, recheck func(), 
 		msg := strings.SplitN(err.Error(), "\n", 2)[0]
 		log.Printf("[%s] stopped: %s; restarting in %s", loop.Name, msg, backoff)
 		_ = os.MkdirAll(filepath.Dir(failed), 0700)
-		_ = os.WriteFile(failed, []byte(time.Now().UTC().Format(time.RFC3339)+" "+msg+"\n"), 0600)
+		_ = os.WriteFile(failed, []byte(time.Now().UTC().Format(time.RFC3339)+" "+deadLoopMarker+msg+"\n"), 0600)
 		if time.Since(started) > loopHealthy {
 			backoff = backoffMin
 		}

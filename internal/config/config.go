@@ -164,6 +164,13 @@ type Config struct {
 	// (--token-cmd) rather than read from config.json. Not saved.
 	TokenCmdFromFlag bool `json:"-"`
 
+	// IgnoredKeys names the sensitive keys that were dropped from this config
+	// because the file they came from is not trusted, and IgnoredWhy says why
+	// (set by the caller that drops them, so a later message can say it). Not
+	// saved.
+	IgnoredKeys []string `json:"-"`
+	IgnoredWhy  string   `json:"-"`
+
 	// flagKeys names the keys set from this run's command line rather than
 	// read from config.json (see MarkFlag). Not saved.
 	flagKeys map[string]bool
