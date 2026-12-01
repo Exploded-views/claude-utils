@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -57,6 +58,11 @@ func firstJoinHost(t *testing.T, names ...string) map[string]config.Config {
 		if agecrypt.CheckKeyed(gitwt.New(cfg.SyncDir)) == nil {
 			t.Fatal("the joining host must be keyless")
 		}
+		// The first-join state: init pinned before the repo's own filter lines
+		// were checked out, so the .gitattributes differ from the pinned state.
+		if _, changed := agecrypt.AttrsChanged(gitwt.New(cfg.SyncDir)); !changed {
+			t.Fatal("setup: a first join must start with a changed .gitattributes state")
+		}
 	}
 	return cfgs
 }
@@ -85,7 +91,7 @@ func TestJoinFinishAll_ARealFirstJoinPreviewsAndConfirms(t *testing.T) {
 	if !hex32.MatchString(d) {
 		t.Fatalf("want a 32-hex digest, got %q\n%s", d, out)
 	}
-	for _, want := range []string{"personal", "projects", "this host", "host:newhost", ".gitattributes"} {
+	for _, want := range []string{"personal", "projects", "this host", "host:newhost", ".gitattributes differs from the state pinned"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("preview lacks %q:\n%s", want, out)
 		}
@@ -292,6 +298,79 @@ func TestJoinFinishAll_AReadOnlyHostSaysPinnedNotReencrypted(t *testing.T) {
 	d := digestOf(out)
 	code, out, errs := runFinish("--confirm", d)
 	if code != 0 || !strings.Contains(out, "personal: accepted (pinned only") || strings.Contains(out, "re-encrypted") {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+}
+
+// A path, label or other text that comes from the remote and holds a control,
+// format or bidi character must never reach the terminal: every repo is refused.
+func TestJoinFinishAll_UnprintableRemoteTextRefusesEveryRepo(t *testing.T) {
+	cases := map[string]string{
+		"an escape sequence in a directory name": "d\x1b[3A\x1b[J/.gitattributes",
+		"a bidi control in a path":               "d‮evil/.gitattributes",
+	}
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfgs, _ := finishHost(t, "personal", "projects")
+			daemonFor(t, cfgs)
+			editOriginFile(t, cfgs["projects"], path, func(old string) string { return "# x\n" })
+			before := pinsOf(t, cfgs)
+
+			code, out, errs := runFinish()
+			if strings.ContainsAny(out+errs, "\x1b‮") {
+				t.Errorf("a raw control character reached the terminal: %q", out+errs)
+			}
+			if code != 1 || digestOf(out) != "" || !strings.Contains(out, "projects: unprintable") || !strings.Contains(out, "personal: not accepted") {
+				t.Errorf("exit %d, want every repo refused:\n%s%s", code, out, errs)
+			}
+			assertPinsUnchanged(t, cfgs, before)
+		})
+	}
+}
+
+func TestJoinFinishAll_DeletingEveryGitattributesAfterThePreviewIsStale(t *testing.T) {
+	cfgs, _ := finishHost(t, "personal", "projects")
+	daemonFor(t, cfgs)
+	_, out, errs := runFinish()
+	d := digestOf(out)
+	if d == "" {
+		t.Fatalf("no digest:\n%s%s", out, errs)
+	}
+	before := pinsOf(t, cfgs)
+	dir := filepath.Join(t.TempDir(), "rm")
+	for _, args := range [][]string{
+		{"clone", "-q", cfgs["projects"].RemoteURL, dir},
+		{"-C", dir, "rm", "-q", ".gitattributes"},
+		{"-C", dir, "commit", "-q", "-m", "delete the attributes"},
+		{"-C", dir, "push", "-q", "origin", "HEAD:main"},
+	} {
+		if o, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, o)
+		}
+	}
+	code, out, errs := runFinish("--confirm", d)
+	if code != 1 || !strings.Contains(out+errs, "re-run") || strings.Contains(out, ": accepted") {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	assertPinsUnchanged(t, cfgs, before)
+}
+
+func TestJoinFinishAll_ARelabelledKeyIsShownOnceAsRelabelled(t *testing.T) {
+	cfgs := joinAllHost(t, "personal", "projects")
+	k := newAgeRecipient(t)
+	repo := gitwt.New(cfgs["personal"].SyncDir)
+	if err := agecrypt.AddRecipientLabelled(repo, k, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Push("main"); err != nil {
+		t.Fatal(err)
+	}
+	editOriginFile(t, cfgs["personal"], agecrypt.RecipientsFile, func(s string) string {
+		return strings.Replace(s, "# host:old", "# host:new", 1)
+	})
+	daemonFor(t, cfgs)
+	code, out, errs := runFinish()
+	if code != 0 || !strings.Contains(out, "relabelled") || !strings.Contains(out, "host:old") || !strings.Contains(out, "host:new") || strings.Contains(out, "removed") {
 		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
 }
