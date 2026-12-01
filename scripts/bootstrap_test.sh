@@ -154,6 +154,8 @@ EOF
 cat >"$STUBS/claude" <<'EOF'
 #!/bin/sh
 echo "claude $*" >>"$STUB_DIR/claude.log"
+# STUB_CLAUDE_FAIL=1: every claude call fails (a step after the token split dies)
+if [ "${STUB_CLAUDE_FAIL:-0}" = 1 ]; then echo "claude: injected failure" >&2; exit 1; fi
 # record whether the org token leaked into this process env (count only, never the value)
 echo "$(basename "$0"):$(env | grep -v '^STUB_' | grep -cF -- "$STUB_ORG_TOKEN")" >>"$STUB_DIR/env.log"
 EOF
@@ -189,6 +191,8 @@ case "$1" in
   start) echo running >"$STUB_DIR/svc.state"; exit 0 ;;
   stop) echo stopped >"$STUB_DIR/svc.state"; exit 0 ;;
   doctor) exit 0 ;;
+  # STUB_STATUS_UNKNOWN=1: the service manager gives no clear answer (the real status would say "unknown (...)" and exit 1)
+  status) if [ "${STUB_STATUS_UNKNOWN:-0}" = 1 ]; then echo "service: unknown (injected: no answer from the service manager)"; exit 1; fi ;;
   init)
     # init would call the live GitHub API for --private-only; drop it.
     sd=""; prev=""
@@ -274,6 +278,20 @@ cat >"$STUBS/id" <<IDEOF
 exec "$REAL_ID" "\$@"
 IDEOF
 chmod +x "$STUBS"/*
+# Canary, before any bootstrap run (and not skipped by BT_QUICK): the real binary's `status`, run with the stub PATH
+# in a scratch HOME, must have asked a STUB service manager (launchctl.log on macOS, systemctl.log on Linux). If
+# it did not, the real launchctl or systemctl may have been reached: stop the whole harness.
+CAN="$BASE/canary"; mkdir -p "$CAN/home" "$CAN/stub"
+(HOME="$CAN/home" XDG_CONFIG_HOME="$CAN/home/.config" PATH="$STUBS:$PATH" STUB_DIR="$CAN/stub" STUB_ORG_TOKEN="$ORGTOK" "$REAL/claude-memsync" status >/dev/null 2>&1) || true
+case "$(uname -s)" in
+  Darwin) CANLOG="$CAN/stub/launchctl.log"; CANPAT='^launchctl (list|print)' ;;
+  *) CANLOG="$CAN/stub/systemctl.log"; CANPAT='^systemctl ' ;;
+esac
+if ! grep -qE -- "$CANPAT" "$CANLOG" 2>/dev/null; then
+  echo "canary: the real status did not ask the stub service manager ($CANLOG); the real launchctl or systemctl may have been reached" >&2
+  echo "FAIL    canary: real service manager may have been reached"; exit 2
+fi
+echo "PASS    canary: the real status asked the stub service manager"
 ssh-keygen -q -t ed25519 -N '' -f "$BASE/other" && awk '{print $2}' "$BASE/other.pub" >"$BASE/otherkey"
 
 # --- a loopback fake of the GitHub App API (installation lookup + token) ---------
@@ -1151,6 +1169,39 @@ runboot --host testhost --role homelab --yes
 check "restart: a service that was not running is not started (no stop, no start)" [ "$(svcseq)" = "memsync start " ]
 check "restart: ... it stays stopped, and the run says it did not start it" bash -c "[ \"\$(cat '$STUB_DIR/svc.state')\" = stopped ] && printf '%s\n' \"\$1\" | grep -qF 'not starting it'" _ "$OUT"
 check "restart: ... and the config still gained the token file" bash -c "grep -rq githubTokenFile '$H/.claudesync.d'"
+
+echo "--- token split: the need to restart is durable (a mark in the state dir), and survives a run that dies before it"
+PEND() { printf '%s' "$H/.local/state/claude-memsync-bootstrap/testhost.restart-pending"; }
+# (a) the run dies after the token split wrote the configs (a later step fails): the next re-run restarts once, then clears the mark
+newhome rb1
+runboot --host testhost --role homelab --yes
+rm -f "$H/.local/state/claude-memsync-bootstrap/testhost.plugin"
+addpat
+STUB_CLAUDE_FAIL=1 runboot --host testhost --role homelab --yes
+check "pending (a): the run that dies after the token split exits non-zero" [ "$RC" -ne 0 ]
+check "pending (a): ... the configs already gained the token file, and nothing was restarted yet" bash -c "grep -rq githubTokenFile '$H/.claudesync.d' && [ \"\$1\" = 'memsync start ' ]" _ "$(svcseq)"
+check "pending (a): ... and the restart-pending mark is on disk" [ -e "$(PEND)" ]
+runboot --host testhost --role homelab --yes
+check "pending (a): the next re-run (no new change) exits 0 and restarts once" bash -c "[ $RC -eq 0 ] && [ \"\$1\" = 'memsync start memsync stop memsync start ' ]" _ "$(svcseq)"
+check "pending (a): ... confirms it, and clears the mark" bash -c "printf '%s\n' \"\$1\" | grep -qF 'service restarted and running' && [ ! -e '$(PEND)' ]" _ "$OUT"
+runboot --host testhost --role homelab --yes
+check "pending (a): the re-run after that restarts nothing" [ "$(svcseq)" = "memsync start memsync stop memsync start " ]
+# (b) the guard cannot tell whether the service is running: the mark stays, and the manual step is printed
+newhome rb2
+runboot --host testhost --role homelab --yes
+addpat
+STUB_STATUS_UNKNOWN=1 runboot --host testhost --role homelab --yes
+check "pending (b): an unclear answer from the service manager exits 0 and neither stops nor starts it" bash -c "[ $RC -eq 0 ] && [ \"\$1\" = 'memsync start ' ]" _ "$(svcseq)"
+check "pending (b): ... the mark is kept" [ -e "$(PEND)" ]
+check "pending (b): ... and the manual step is printed: check status, then stop and start" bash -c "printf '%s\n' \"\$1\" | grep -qF 'claude-memsync status' && printf '%s\n' \"\$1\" | grep -qF 'claude-memsync stop; claude-memsync start'" _ "$OUT"
+runboot --host testhost --role homelab --yes
+check "pending (b): once the answer is clear, the next re-run restarts and clears the mark" bash -c "[ $RC -eq 0 ] && [ \"\$1\" = 'memsync start memsync stop memsync start ' ] && [ ! -e '$(PEND)' ]" _ "$(svcseq)"
+# (c) a dry run never writes the mark
+newhome rb3
+runboot --host testhost --role homelab --yes
+addpat
+runboot --host testhost --role homelab --dry-run
+check "pending (c): a dry run that sees a token source change writes no mark" [ ! -e "$(PEND)" ]
 
 echo "--- org token"
 newhome ot1
