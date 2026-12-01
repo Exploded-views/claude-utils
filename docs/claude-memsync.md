@@ -1942,8 +1942,10 @@ only)`. Where the repo's `.gitattributes` differs from the state pinned with the
 so on a first join, because init pins before the repo's own filter lines are checked out), it also
 lists the last commit that changed it and a short hash of each `.gitattributes` file. It then prints
 `digest: <32 hex>` (128 bits), a hash over exactly what is shown, per repo in name order: each key,
-the label shown and the label the pin will record, its new and own marks, each removed key, and each
-`.gitattributes` file with the hash of its content. Compare the table with `join list` and
+the label shown and the label the pin will record, its new and own marks, each removed key, and the
+state of the `.gitattributes` files (changed or not, and each file with the hash of its content, so
+deleting them all changes the digest too). A key whose label changed is shown once, as `relabelled
+(was <old label>)`, not as removed and new. Compare the table with `join list` and
 `recipients list` on a member host, and read the `.gitattributes` with the `git log -p` command
 printed. To
 accept, run `claude-memsync join finish --all --confirm <digest>`: it pulls again, recomputes the
@@ -1954,7 +1956,9 @@ pins the set, which also pins the `.gitattributes` state, and re-encrypts HEAD t
 read-only host, or one that cannot read the repo yet, only pins), under one stop and one start of the
 service for the set. **Any one of these refuses every repo, names the repo and the cause, and
 accepts nothing:** a repo that cannot be fetched or synced (`cannot sync`), a recipient file that
-does not parse, an uncommitted `.gitattributes` change (commit or discard it first), a pending set
+does not parse, an uncommitted `.gitattributes` change (commit or discard it first), a
+`.gitattributes` path or a label from the remote that holds a control, format or bidi character
+(`unprintable text from the remote`; it is never printed raw), a pending set
 that drops this host's own pinned key, or a repo with an unfinished rekey. A repo with nothing
 pending is not an error: as `accept --all` skips a repo with no request, it is reported (`nothing
 pending (skipped)`), left alone and left out of the digest; if no repo has anything pending, the
