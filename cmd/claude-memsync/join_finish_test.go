@@ -147,8 +147,8 @@ func TestJoinFinishAll_PreviewPrintsOneLabelledTableAndChangesNothing(t *testing
 			}
 		}
 	}
-	if d := digestOf(out); len(d) < 8 || len(d) > 32 {
-		t.Errorf("no short digest:\n%s", out)
+	if d := digestOf(out); len(d) != 32 {
+		t.Errorf("want a 128-bit digest (32 hex characters), got %q:\n%s", d, out)
 	}
 	assertPinsUnchanged(t, cfgs, before)
 }
@@ -226,9 +226,13 @@ func TestJoinFinishAll_AnyErrorRefusesEveryRepo(t *testing.T) {
 		{"unparseable recipients file", func(t *testing.T, cfgs map[string]config.Config) {
 			originAddsKey(t, cfgs["projects"], "not-a-key", "")
 		}, "projects: recipient file does not parse"},
-		{"unreviewed gitattributes change", func(t *testing.T, cfgs map[string]config.Config) {
-			editOriginFile(t, cfgs["projects"], ".gitattributes", func(old string) string { return old + "# a new rule\n" })
-		}, "projects: unreviewed .gitattributes change"},
+		{"uncommitted gitattributes change", func(t *testing.T, cfgs map[string]config.Config) {
+			p := filepath.Join(cfgs["projects"].SyncDir, ".gitattributes")
+			old, _ := os.ReadFile(p)
+			if err := os.WriteFile(p, append(old, "# local, not committed\n"...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "projects: uncommitted .gitattributes change"},
 		{"own key missing", func(t *testing.T, cfgs map[string]config.Config) {
 			own := ownKey(t, cfgs["projects"])
 			editOriginFile(t, cfgs["projects"], agecrypt.RecipientsFile, func(old string) string {
