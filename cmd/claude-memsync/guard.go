@@ -437,8 +437,16 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool, fact
 	if !*timer {
 		r := unitVersionCheck()
 		*unitBad = !reportUnitVersion(stderr, r)
-		facts.set(idServiceAutostart, w != "")
-		facts.set(idUnitVersion, !r.OK)
+		// Only a unit that was looked at is reported: not on a host where the
+		// unit is not inspected (not Linux), and not when there is none.
+		if _, _, found, lerr := loadUserUnit(); unitGOOS == "linux" {
+			if found || lerr != nil {
+				facts.set(idServiceAutostart, w != "")
+			}
+			if found && lerr == nil {
+				facts.set(idUnitVersion, !r.OK)
+			}
+		}
 	}
 	if *timer {
 		o, err := orgFor(cfg, *org)
@@ -467,11 +475,13 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool, fact
 	if *cfgPath == "" {
 		if path, ok, err := resolveRoutesPath(*routes); err != nil {
 			fmt.Fprintln(stderr, "doctor:", err)
+			facts.set(idReposPrivate, true) // the check could not be made
 			return 1
 		} else if ok {
 			set, err := loadRouted(path)
 			if err != nil {
 				fmt.Fprintln(stderr, "doctor:", err)
+				facts.set(idReposPrivate, true)
 				return 1
 			}
 			if *tokenFile != "" || *tokenCmd != "" || *ghApp != "" {
@@ -480,10 +490,10 @@ func doctorCmdInner(stdout, stderr io.Writer, args []string, unitBad *bool, fact
 					set.Cfgs[n] = c
 				}
 			}
-			return doctorWithHostsFacts(routedDoctor(set, *org, stdout, stderr), repoSel{Routes: *routes}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr, facts)
+			return doctorWithHosts(routedDoctor(set, *org, stdout, stderr), repoSel{Routes: *routes}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr, facts)
 		}
 	}
-	return doctorWithHostsFacts(doctorRun(cfg, *org, stdout, stderr), repoSel{Config: *cfgPath}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr, facts)
+	return doctorWithHosts(doctorRun(cfg, *org, stdout, stderr), repoSel{Config: *cfgPath}, tokenFlags{File: *tokenFile, Cmd: *tokenCmd, App: *ghApp}, *org, stdout, stderr, facts)
 }
 
 // tokenFlags are the one-run token sources typed on a command line:
@@ -514,14 +524,9 @@ func (tf tokenFlags) apply(cfg *config.Config) {
 // one-line summary of stale and expired hosts, and the check-key capacity
 // warning. Both are silent when there is nothing to say. A check that cannot
 // be made (the token cannot read deploy keys) is noted on stderr and never
-// changes the exit code.
-func doctorWithHosts(code int, sel repoSel, tf tokenFlags, org string, stdout, stderr io.Writer) int {
-	return doctorWithHostsFacts(code, sel, tf, org, stdout, stderr, nil)
-}
-
-// doctorWithHostsFacts is doctorWithHosts that also records the repo check and
-// the host checks it makes in facts (nil: not recorded).
-func doctorWithHostsFacts(code int, sel repoSel, tf tokenFlags, org string, stdout, stderr io.Writer, facts *doctorFacts) int {
+// changes the exit code. It also records the repo check and the host checks it
+// makes in facts (nil: not recorded).
+func doctorWithHosts(code int, sel repoSel, tf tokenFlags, org string, stdout, stderr io.Writer, facts *doctorFacts) int {
 	facts.set(idReposPrivate, code != 0)
 	if code != 0 {
 		return code
@@ -544,8 +549,7 @@ func doctorWithHostsFacts(code int, sel repoSel, tf tokenFlags, org string, stdo
 		fmt.Fprintln(stderr, "doctor: hosts not checked:", err)
 		return code
 	}
-	facts.set(idHostsStale, rep.Summary() != "")
-	facts.set(idCheckKeyCapacity, len(rep.Warnings()) > 0)
+	recordHostFacts(facts, rep)
 	if s := rep.Summary(); s != "" {
 		fmt.Fprintln(stdout, s)
 	}

@@ -1142,9 +1142,9 @@ document.
 
 | id | result | what it checks | fix |
 | --- | --- | --- | --- |
-| `service-autostart` | `pass`, `warn` | the installed user unit starts at boot (`WantedBy=default.target` and its link). `warn` also when the unit cannot be read. Does not change the exit code. | `reinstall-service` |
-| `unit-version` | `pass`, `fail` | the unit's `ConditionFileIsExecutable=`, its `ExecStart=` and the `bin/` link name the same build. `fail` exits 1. | `reinstall-service` |
-| `repos-private` | `pass`, `fail` | every `mem-*` repo in the org, and each repo this host joined, is private and allowed; `fail` also when it cannot be checked (no token, API error). | none |
+| `service-autostart` | `pass`, `warn` | Linux only, and only when a systemd user unit is installed: it starts at boot (`WantedBy=default.target` and its link). `warn` also when the unit cannot be read. Absent on other systems and when no unit is installed. Does not change the exit code. | `reinstall-service` |
+| `unit-version` | `pass`, `fail` | Linux only, and only when a readable systemd user unit is installed: its `ConditionFileIsExecutable=`, its `ExecStart=` and the `bin/` link name the same build. `fail` exits 1. | `reinstall-service` |
+| `repos-private` | `pass`, `fail` | every `mem-*` repo in the org, and each repo this host joined, is private and allowed; `fail` also when it cannot be checked (no token, API error, an unreadable routes file). | none |
 | `hosts-stale` | `pass`, `warn` | no host is stale or expired. | none |
 | `check-key-capacity` | `pass`, `warn` | no check App is near GitHub's deploy-key limit. | none |
 

@@ -35,9 +35,9 @@ type doctorCheckDef struct {
 // doctorCatalog is the one place ids, severities, summaries and fixes live.
 // Its order is the order of the output.
 var doctorCatalog = []doctorCheckDef{
-	{idServiceAutostart, "warn", "the service is set to start at boot, or is not installed",
+	{idServiceAutostart, "warn", "the installed service is set to start at boot",
 		"the service unit is not confirmed to start at boot, or cannot be read", fixReinstallService},
-	{idUnitVersion, "fail", "the unit, its ExecStart and the bin link name the same build, or there is no unit",
+	{idUnitVersion, "fail", "the unit, its ExecStart and the bin link name the same build",
 		"the unit, its ExecStart and the bin link name different builds", fixReinstallService},
 	{idReposPrivate, "fail", "every checked memory repo is private and allowed",
 		"a memory repo is not private or not allowed, or the check could not be made", ""},
@@ -74,9 +74,12 @@ func (f *doctorFacts) set(id string, bad bool) {
 	f.bad[id] = bad
 }
 
-// recordHostFacts records the host checks of a report. (Stub: filled in with
-// the fix.)
-func recordHostFacts(facts *doctorFacts, rep hosts.Report) {}
+// recordHostFacts records the host checks of a report. Only the yes/no of each
+// is kept: the report's own text names hosts and check Apps.
+func recordHostFacts(facts *doctorFacts, rep hosts.Report) {
+	facts.set(idHostsStale, rep.Summary() != "")
+	facts.set(idCheckKeyCapacity, len(rep.Warnings()) > 0)
+}
 
 type doctorJSONCheck struct {
 	ID      string `json:"id"`
@@ -108,5 +111,7 @@ func (f *doctorFacts) write(w io.Writer) {
 		}
 		doc.Checks = append(doc.Checks, c)
 	}
+	// The Encode error is ignored on purpose: a failed write to stdout must not
+	// change the exit code, which is the same as text mode's.
 	_ = json.NewEncoder(w).Encode(doc)
 }
