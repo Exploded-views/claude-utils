@@ -948,10 +948,13 @@ func ensureMarkerDir(dir string, create bool) bool {
 		return false
 	}
 	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
-		return os.Chmod(dir, 0o700) == nil
+		return markerChmod(dir, 0o700) == nil
 	}
 	return true
 }
+
+// markerChmod is os.Chmod; tests replace it to make the tightening fail.
+var markerChmod = os.Chmod
 
 // heldRecordMax bounds how much of a loop-failed record the hook reads.
 const heldRecordMax = 4 << 10

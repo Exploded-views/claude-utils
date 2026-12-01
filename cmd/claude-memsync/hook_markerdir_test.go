@@ -96,6 +96,47 @@ func TestMarkerDir_HookDoesNotWriteThroughASymlink(t *testing.T) {
 	}
 }
 
+// The skip line is on stderr as one line, and a chmod that fails says so
+// instead of calling the directory not plain.
+func TestMarkerDir_HookSaysWhyItSkippedARepo(t *testing.T) {
+	skipNoUnixModes(t)
+	cfgPath, _ := changesRepo(t)
+	cfg, err := loadDistillConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cfg.SyncDir, ".state", "hook-markers")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
+	in := hookJSON("sess-why", "/home/alice/src/app", "UserPromptSubmit")
+	_, _, errs := runHook(t, in, "--config", cfgPath, "--hook")
+	if !strings.Contains(errs, "is not a plain directory; skipped") || strings.Count(strings.TrimRight(errs, "\n"), "\n") != 0 {
+		t.Errorf("stderr = %q; want one line saying the directory is not a plain directory", errs)
+	}
+
+	// A real but wide directory whose chmod fails.
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := markerChmod
+	markerChmod = func(string, os.FileMode) error { return os.ErrPermission }
+	t.Cleanup(func() { markerChmod = old })
+	_, _, errs = runHook(t, in, "--config", cfgPath, "--hook")
+	if !strings.Contains(errs, "chmod") || strings.Contains(errs, "not a plain directory") {
+		t.Errorf("stderr = %q; want a chmod failure line, not the not-plain wording", errs)
+	}
+}
+
 func TestMarkerDir_HookTightensAWiderDirectory(t *testing.T) {
 	skipNoUnixModes(t)
 	cfgPath, _ := changesRepo(t)
