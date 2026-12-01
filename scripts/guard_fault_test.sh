@@ -103,6 +103,7 @@ fixture_recovery_key_ok() { GA=("age1pq1$(head -c 1100 /dev/zero | tr '\0' q)");
 fixture_key_free() { mkdir -p "$W/kf"; GA=("$W/kf/no-such-key"); PARENTS=("$W/kf"); }
 notdir_key_free() { GA=("$W/afile/x"); }
 fixture_project_not_kept_out() { GA=(example project); }
+fixture_service_running() { mkdir -p "$W/svc"; printf '#!/bin/sh\necho running\n' >"$W/svc/claude-memsync"; chmod +x "$W/svc/claude-memsync"; GA=("$W/svc/claude-memsync"); }
 
 fault_cmd() { # kind guard-name: stands in for the guard
   case "$1" in

@@ -201,6 +201,7 @@ jobs:
           bash scripts/lint-blobs.sh --range "$base"
 
   bootstrap-harness:
+    # The name is a required check on integ/next: keep it exactly.
     name: scripts/bootstrap_test.sh
     if: github.repository_owner != 'MarimerLLC'
     runs-on: ubuntu-latest
@@ -219,9 +220,47 @@ jobs:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
           go-version: '1.27.2'
-      # The harness stubs gh, systemctl, claude, go and ssh-keyscan itself and
-      # runs in a fake HOME. It needs git, python3 and ssh-keygen, all present
-      # on ubuntu-latest, plus the real binaries it is told to use.
+      # The harness stubs gh, systemctl, launchctl, claude, go and ssh-keyscan
+      # itself and runs in a fake HOME. It needs git, python3 and ssh-keygen,
+      # all present on ubuntu-latest, plus the real binaries it is told to use.
+      - name: build the real binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -o "$RUNNER_TEMP/bin/claude-memsync" ./cmd/claude-memsync
+          go build -o "$RUNNER_TEMP/bin/claude-memmerge" ./cmd/claude-memmerge
+      - name: bootstrap harness
+        env:
+          MEMSYNC_BIN: ${{ runner.temp }}/bin/claude-memsync
+          MEMMERGE_BIN: ${{ runner.temp }}/bin/claude-memmerge
+          BOOTSTRAP_TEST_DIR: ${{ runner.temp }}/bootstrap-test
+        run: bash scripts/bootstrap_test.sh
+
+  # The same harness on macOS, as its own job (the Linux job's name is a required check).
+  # Here the stub launchctl, the canary and the restart cases run where the real binary
+  # asks launchd, which a developer's Mac must never be asked to do.
+  bootstrap-harness-macos:
+    name: scripts/bootstrap_test.sh (macos-26)
+    if: github.repository_owner != 'MarimerLLC'
+    runs-on: macos-26   # pinned, not macos-latest: the launchd behaviour the stubs mimic must not move under the job
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
+          # so CI sees what a local run sees. Bump both together.
+          go-version: '1.27.2'
+      # macOS lacks `timeout`, which the harness's upgrade section uses.
+      - name: timeout for the harness
+        run: |
+          brew list coreutils >/dev/null 2>&1 || brew install coreutils
+          mkdir -p "$RUNNER_TEMP/shim"
+          ln -s "$(command -v gtimeout)" "$RUNNER_TEMP/shim/timeout"
+          echo "$RUNNER_TEMP/shim" >>"$GITHUB_PATH"
       - name: build the real binaries
         run: |
           mkdir -p "$RUNNER_TEMP/bin"

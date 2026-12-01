@@ -58,6 +58,7 @@ R_KEYS=() R_NAMES=() R_KINDS=()   # planned repos (parallel arrays)
 RULE_LINES=""                     # "pin|folder|key" and "remote|host/owner/repo|key"
 NOT_SYNCED=""                     # human-readable list
 KEYS_CREATED=() PENDING_JOINS=() NEXT_STEPS=() CHOICE_NOTE=""
+TOKEN_CFG_CHANGED=0 SERVICE_NOTE=""   # set by the token split when a config gains or loses a token source; what the service step did about it
 
 BIN="$HOME/.local/bin"
 XDG_CFG="${XDG_CONFIG_HOME:-$HOME/.config}"   # where claude-memsync keeps its config: $XDG_CONFIG_HOME, else ~/.config, on every OS
@@ -467,6 +468,17 @@ app_entry_absent_check() { # name
     HASENTRY) g_refuse "$APPS already has an entry named $1; refusing to replace it (and delete it at the end). Drop --org-app-id/--org-app-key-cmd to use that entry, or remove it first."; return 1 ;;
     *) g_refuse "cannot read $APPS ($o); refusing"; return 1 ;;
   esac
+}
+
+# the service is confirmed running: the first line of "claude-memsync status" is exactly "running". The
+# exit status of status is not read as safety (it is 1 for a repo problem as well); any other first line
+# ("stopped", "not installed", "unknown (...)", nothing) is a refusal.
+service_running_check() { # path of claude-memsync
+  local o first
+  o="$("$1" status)" || first=""   # guard-ok: the status exit code says nothing about the service; the first line below decides
+  first="${o%%$'\n'*}"
+  [ "$first" = "running" ] || { g_refuse "the service state is '$first', not 'running'"; return 1; }
+  echo "SAFE:service_running"
 }
 
 repo_private_check() { # repo name
@@ -2116,7 +2128,7 @@ step_repos_keys_init() {
 # if the owner put one there. This script never creates or writes that PAT file.
 step_token_split() {
   step "f2. Daemon re-check token"
-  local tf="$CFG/github-token" i k cfg usefile=0 fp="" slug="$CHECK_APP" reg
+  local tf="$CFG/github-token" i k cfg usefile=0 fp="" slug="$CHECK_APP" reg rc
   if [ -n "$CHECK_APP" ]; then
     say "  check app $CHECK_APP (app id $CHECK_APP_ID, org $ORG): key file $CHECK_KEY_FILE"
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -2146,18 +2158,26 @@ print(verdict)' "$ROUTES")" || die "cannot read the registry setting of $ROUTES;
   elif guard_ok token_file_ok "$tf"; then   # the same checks as for the other secret files
     usefile=1; say "  found $tf (0600): the daemon re-check will use it"
   else
-    warn "no Metadata-read PAT at $tf (0600): the daemon cannot check privacy, so it holds every privateOnly repo (nothing syncs) until it exists. Add it with: install -m 600 /dev/stdin $tf  (paste the token, then Ctrl-D), re-run this bootstrap, then restart the service (claude-memsync stop; claude-memsync start), since the daemon reads its config only at start. Or use --check-app."
-    NEXT_STEPS+=("add the Metadata-read PAT file $tf (mode 0600), re-run this bootstrap, then restart the service (claude-memsync stop; claude-memsync start) to release the held privateOnly repos")
+    warn "no Metadata-read PAT at $tf (0600): the daemon cannot check privacy, so it holds every privateOnly repo (nothing syncs) until it exists. Add it with: install -m 600 /dev/stdin $tf  (paste the token, then Ctrl-D), re-run this bootstrap (it restarts a running service for you, since the daemon reads its config only at start). Or use --check-app."
+    NEXT_STEPS+=("add the Metadata-read PAT file $tf (mode 0600), then re-run this bootstrap: it restarts the running service, which releases the held privateOnly repos")
   fi
   for i in "${!R_KEYS[@]}"; do
     k="${R_KEYS[$i]}"; cfg="$SYNC_ROOT/$k/config.json"
     if [ -n "$CHECK_APP" ]; then say "  $k: githubApp=$CHECK_APP, recheckTokenCmd=false"
     else say "  $k: recheckTokenCmd=false$([ "$usefile" -eq 1 ] && echo ", githubTokenFile=$tf")"; fi
-    [ "$DRY_RUN" -eq 1 ] && continue
-    python3 -I - "$cfg" "$([ "$usefile" -eq 1 ] && echo "$tf")" "$CHECK_APP" <<'PY'
-import json, sys
-p, tf, app = sys.argv[1], sys.argv[2], sys.argv[3]
+    # exit 10 = this config gained or lost a token source (the daemon read the old one at start); a dry run writes
+    # nothing. The restart-pending mark is written BEFORE the config, so a run that dies after the config is on disk
+    # still restarts the service on the next re-run (the change is gone from the config by then).
+    rc=0
+    [ "$DRY_RUN" -eq 1 ] || mkdir_p "$STATE"
+    python3 -I - "$cfg" "$([ "$usefile" -eq 1 ] && echo "$tf")" "$CHECK_APP" "$DRY_RUN" "$STATE/$HOST.restart-pending" <<'PY' || rc=$?
+import json, os, stat, sys
+p, tf, app, dry, pend = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1", sys.argv[5]
+if dry and not os.path.exists(p):
+    sys.exit(0)
 d = json.load(open(p))
+srcs = ("githubTokenFile", "githubTokenCmd", "githubApp", "recheckTokenCmd")
+before = [d.get(k) for k in srcs]
 d["recheckTokenCmd"] = False
 d.pop("githubTokenCmd", None)   # never leave the org-token command in a daemon-read config
 d.pop("githubTokenFile", None)  # nor the org-token file; only the check key or Metadata-read PAT below
@@ -2166,8 +2186,30 @@ if app:
     d["githubApp"] = app
 elif tf:
     d["githubTokenFile"] = tf
-json.dump(d, open(p, "w"), indent=2)
+changed = [d.get(k) for k in srcs] != before
+if not dry:
+    if changed:
+        # never through a symlink, never truncating in place: refuse anything but a plain file (or nothing) at the
+        # mark, then make a new file beside it (O_EXCL, O_NOFOLLOW) and rename it over the mark
+        try:
+            st = os.lstat(pend)
+        except FileNotFoundError:
+            st = None
+        if st is not None and not stat.S_ISREG(st.st_mode):
+            sys.exit(11)
+        tmp = "%s.tmp.%d" % (pend, os.getpid())
+        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        os.replace(tmp, pend)
+    with open(p, "w") as f:
+        json.dump(d, f, indent=2)
+sys.exit(10 if changed else 0)
 PY
+    case "$rc" in
+      0) ;;
+      10) TOKEN_CFG_CHANGED=1 ;;
+      11) die "the restart-pending mark $STATE/$HOST.restart-pending is a symlink or not a plain file; refusing to write through it (nothing was written). Look at it, move it aside, and re-run" ;;
+      *) die "cannot update the token settings of $cfg (exit $rc)" ;;
+    esac
   done
 }
 
@@ -2200,16 +2242,85 @@ step_plugin() {
 }
 
 DOCTOR_RESULT="not run"
+# restart_service: the token split changed a config under a service this host already had. The daemon reads
+# its config only at start, so held repos stay held until it restarts. A service that is not running is never
+# started here; a dry run says what it would do and does nothing.
+# The need is durable: $STATE/$HOST.restart-pending is written by the token split before it writes a config, and
+# removed only once the service is confirmed running again (or is known not to be running, so the next start
+# reads the new config). A run that dies, or a state nobody can tell, leaves it for the next re-run.
+# It is written by rename (never through a symlink: the token split refuses a mark that is not a plain file);
+# clearing it is rm -f of the path, which unlinks a symlink itself and never touches what it points to.
+# svc_state_line: the first line of "claude-memsync status", bounded by the guards' timeout (GUARD_TIMEOUT
+# seconds, polled the way guard_run polls, no timeout(1): macOS lacks it). A hang, a failure or no answer
+# prints nothing, which no caller reads as "stopped", so the mark is kept.
+svc_state_line() {
+  local f pid n=0 lim=$((GUARD_TIMEOUT * 20)) o=""
+  f="$(mktemp "${TMPDIR:-/tmp}/svcstate.XXXXXX")" || return 0
+  "$BIN/claude-memsync" status >"$f" 2>/dev/null </dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$n" -ge "$lim" ]; then kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.05
+    n=$((n + 1))
+  done
+  wait "$pid" 2>/dev/null || true
+  IFS= read -r o <"$f" || true
+  rm -f -- "$f"
+  printf '%s' "$o"
+}
+restart_service() {
+  local n=0 ln pend="$STATE/$HOST.restart-pending" manual="check claude-memsync status, then restart it: claude-memsync stop; claude-memsync start"
+  if ! guard_ok service_running "$BIN/claude-memsync"; then
+    ln="$(svc_state_line)"
+    case "$ln" in
+      stopped | "service: not installed")   # known not running: a later start reads the new config
+        SERVICE_NOTE="not restarted: it is not running ($ln); its next start reads the new config"
+        say "  a token source changed, but the service is not running ($ln), so not starting it; start it yourself when ready: claude-memsync start"
+        [ "$DRY_RUN" -eq 1 ] || rm -f -- "$pend"
+        return 0 ;;
+    esac
+    SERVICE_NOTE="NOT restarted: could not tell whether it is running ($GUARD_WHY)"
+    warn "a token source changed, but the service state is unclear ($GUARD_WHY); the daemon reads its config only at start, so it may still hold every privateOnly repo"
+    NEXT_STEPS+=("a token source changed but the service state was unclear: $manual (the next bootstrap re-run tries again)")
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    SERVICE_NOTE="would restart (a token source changed in a config)"
+    say "  would restart the service: a token source changed in a config and the daemon reads its config only at start (claude-memsync stop; claude-memsync start)"
+    return 0
+  fi
+  say "  restarting the service: a token source changed in a config and the daemon reads its config only at start"
+  "$BIN/claude-memsync" stop || die "could not stop the service to restart it; the restart is still pending: $manual"
+  "$BIN/claude-memsync" start || die "stopped the service but could not start it; the restart is still pending: claude-memsync start"
+  sleep 1   # a settle, as the daemon's own restart does: a unit that dies at once must not read as running
+  until guard_ok service_running "$BIN/claude-memsync"; do
+    n=$((n + 1))
+    [ "$n" -lt 10 ] || die "restarted the service but cannot confirm it is running ($GUARD_WHY); the restart is still pending: $manual"
+    sleep 1
+  done
+  sleep 1
+  guard_ok service_running "$BIN/claude-memsync" || die "the service stopped again right after the restart ($GUARD_WHY); the restart is still pending: $manual"
+  rm -f -- "$pend"
+  SERVICE_NOTE="restarted (a token source changed in a config)"
+  say "  service restarted and running"
+}
+
 step_service() {
   step "i. Service"
   say "  Note: install and start may need you to approve the action in the Claude session."
+  local had=0 pend=ABSENT
   if ! done_p service; then
     run "$BIN/claude-memsync" install
     run "$BIN/claude-memsync" start
     mark service
+    [ "$DRY_RUN" -eq 1 ] || rm -f -- "$STATE/$HOST.restart-pending"   # a fresh start reads the configs as they are now
   else
+    had=1
     say "  service already installed and started"
+    # an unreadable mark is not "no mark": die, with the manual steps, rather than skip a restart that may be pending
+    pend="$(mark_state restart-pending)" || die "cannot read the restart-pending mark in $STATE, so cannot tell whether the service still needs a restart; check claude-memsync status, then restart it: claude-memsync stop; claude-memsync start"
   fi
+  if [ "$had" -eq 1 ] && { [ "$TOKEN_CFG_CHANGED" -eq 1 ] || [ "$pend" = PRESENT ]; }; then restart_service; fi
   if [ "$DRY_RUN" -eq 0 ]; then
     "$BIN/claude-memsync" status || warn "status reported a problem"
     if "$BIN/claude-memsync" doctor --org "$ORG" "${ORG_TOKEN_ARGS[@]}"; then
@@ -2231,6 +2342,7 @@ step_summary() {
   for i in "${!R_NAMES[@]}"; do say "    $ORG/${R_NAMES[$i]} (${R_KINDS[$i]})"; done
   say "  keys created (names only): ${KEYS_CREATED[*]:-none this run}"
   say "  doctor: $DOCTOR_RESULT"
+  [ -z "$SERVICE_NOTE" ] || say "  service: $SERVICE_NOTE"
   org_banner
   if [ ${#PENDING_JOINS[@]} -gt 0 ]; then
     say "  pending join requests (a member host must accept):"
