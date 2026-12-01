@@ -47,6 +47,7 @@ func joinCmd(stdout, stderr io.Writer, args []string) int {
 	fp := flags.String("fingerprint", "", "accept: the fingerprint the requesting host printed")
 	allowUnlabelled := flags.Bool("allow-unlabelled", false, "accept: admit even though some recipient has no host label (label it first with \"recipients label self\")")
 	all := flags.Bool("all", false, "accept, reject, list: act on every routed repo of this host (not with --repo or --config)")
+	confirm := flags.String("confirm", "", "finish: accept the pending set whose digest the preview printed")
 	if err := flags.Parse(rest); err != nil {
 		return 2
 	}
@@ -72,6 +73,8 @@ func joinCmd(stdout, stderr io.Writer, args []string) int {
 			return 2
 		}
 	case "list", "status":
+	case "finish":
+		return joinFinish(stdout, stderr, sel, *all, *confirm)
 	default:
 		fmt.Fprintf(stderr, "join: unknown action %q\n%s\n", action, joinUsage)
 		return 2
