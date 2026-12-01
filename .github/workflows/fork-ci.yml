@@ -239,9 +239,9 @@ jobs:
   # Here the stub launchctl, the canary and the restart cases run where the real binary
   # asks launchd, which a developer's Mac must never be asked to do.
   bootstrap-harness-macos:
-    name: scripts/bootstrap_test.sh (macos-latest)
+    name: scripts/bootstrap_test.sh (macos-26)
     if: github.repository_owner != 'MarimerLLC'
-    runs-on: macos-latest
+    runs-on: macos-26   # pinned, not macos-latest: the launchd behaviour the stubs mimic must not move under the job
     timeout-minutes: 60
     permissions:
       contents: read
