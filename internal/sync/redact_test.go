@@ -443,8 +443,32 @@ func TestRedact_LongLineWithLongName(t *testing.T) {
 	}
 }
 
-// The cost of a line is linear in its length: one worst-case line at the
-// budget, with 10 patterns, anchored and not, finishes well inside the limit.
+// worstCaseLineBudget is how long one worst-case line may take. The race
+// detector slows the redaction loop several-fold (a 65531-char line measured
+// 2.4 s under -race on a busy hosted runner), so the flat 2 s limit tripped
+// there on load alone. 10 s is about 4x that worst loaded run and still well
+// under what a quadratic pass over a 65531-char line costs under -race; the
+// fork's PR CI runs only `go test -race`, so this is the budget CI applies.
+func worstCaseLineBudget() time.Duration {
+	if raceEnabled {
+		return 10 * time.Second
+	}
+	return 2 * time.Second
+}
+
+func TestRedact_WorstCaseLineBudgetScalesUnderRace(t *testing.T) {
+	want := 2 * time.Second
+	if raceEnabled {
+		want = 10 * time.Second
+	}
+	if got := worstCaseLineBudget(); got != want {
+		t.Fatalf("budget = %v with race=%v; want %v", got, raceEnabled, want)
+	}
+}
+
+// The cost of a line is linear in its length: one worst-case line of
+// maxLineBytes, with 10 patterns, anchored and not, finishes inside
+// worstCaseLineBudget.
 func TestRedact_WorstCaseLineIsFast(t *testing.T) {
 	var pats []string
 	for i := 0; i < 5; i++ {
@@ -459,7 +483,7 @@ func TestRedact_WorstCaseLineIsFast(t *testing.T) {
 	} {
 		start := time.Now()
 		got := g.Err(errors.New(text)).Error()
-		if d := time.Since(start); d > 2*time.Second {
+		if d := time.Since(start); d > worstCaseLineBudget() {
 			t.Errorf("%s: %d-char line took %v", name, len(text), d)
 		}
 		if got != text {
