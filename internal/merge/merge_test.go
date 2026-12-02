@@ -430,3 +430,45 @@ func TestMerge_ManyRepeatedHeadingsAllKept(t *testing.T) {
 		t.Fatalf("want 1100 Notes sections, got %d", c)
 	}
 }
+
+// Over the cap, copies of a with no partner in b (a is longer) get -1, and a
+// Merge where one side adds a copy keeps every copy without indexing past the
+// shorter side.
+func TestAlignCopies_OverCapLongerSideUnmatched(t *testing.T) {
+	const n = 1100
+	a := make([]string, n)
+	for i := range a {
+		a[i] = fmt.Sprintf("body %d\n", i)
+	}
+	b := a[:n-5]
+	got := alignCopies(a, b)
+	for i, m := range got {
+		want := i
+		if i >= len(b) {
+			want = -1
+		}
+		if m != want {
+			t.Fatalf("copy %d: got %d, want %d", i, m, want)
+		}
+	}
+}
+
+func TestMerge_OverCapOneSideAddsCopies(t *testing.T) {
+	doc := func(n int) string {
+		var sb strings.Builder
+		sb.WriteString("# T\n\n")
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&sb, "## Notes\nbody %d\n\n", i)
+		}
+		return sb.String()
+	}
+	base, ours, theirs := doc(1100), doc(1103), doc(1100)
+	got, _ := Merge(base, ours, theirs)
+	if c := strings.Count(got, "## Notes\n"); c != 1103 {
+		t.Fatalf("want 1103 Notes sections, got %d", c)
+	}
+	got, _ = Merge(base, theirs, ours)
+	if c := strings.Count(got, "## Notes\n"); c != 1103 {
+		t.Fatalf("swapped sides: want 1103 Notes sections, got %d", c)
+	}
+}

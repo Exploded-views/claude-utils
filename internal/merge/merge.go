@@ -330,6 +330,11 @@ const maxAlignCells = 1 << 20
 //
 // Over maxAlignCells the table is not built: the copies pair up by position,
 // the rule used between anchors, so memory stays linear in the copy count.
+// That gives up the anchoring above the cap (over about 1000 copies of one
+// heading a side): a side that inserts or deletes a copy can then pair later
+// copies with the wrong counterpart, which shows as a conflict or, when
+// neighbouring bodies are near-identical, an edit kept on the wrong copy.
+// No copy is dropped.
 func alignCopies(a, b []string) []int {
 	n, m := len(a), len(b)
 	if (n+1)*(m+1) > maxAlignCells {
