@@ -1,6 +1,7 @@
 package merge
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -392,5 +393,40 @@ kubectl context: rockbot-prod.
 		if !strings.Contains(got, want) {
 			t.Errorf("merged result missing %q\nGOT:\n%s", want, got)
 		}
+	}
+}
+
+// A heading repeated very many times must not build a quadratic alignment
+// table: over the cap, copies pair up by position instead (the same rule the
+// alignment uses between anchors), and every copy is still kept.
+func TestAlignCopies_OverCapPairsByPosition(t *testing.T) {
+	const n = 1100 // (n+1)*(n+1) cells is over the cap
+	a := make([]string, n)
+	for i := range a {
+		a[i] = fmt.Sprintf("body %d\n", i)
+	}
+	// b is a with one new copy in front: aligned, a[i] would match b[i+1].
+	b := append([]string{"new\n"}, a[:n-1]...)
+	got := alignCopies(a, b)
+	for i, m := range got {
+		if m != i {
+			t.Fatalf("over the cap, copy %d should pair by position with %d, got %d", i, i, m)
+		}
+	}
+}
+
+func TestMerge_ManyRepeatedHeadingsAllKept(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("# T\n\n")
+	for i := 0; i < 1100; i++ {
+		fmt.Fprintf(&sb, "## Notes\nbody %d\n\n", i)
+	}
+	doc := sb.String()
+	got, failed := Merge(doc, doc, doc)
+	if failed {
+		t.Fatal("merge failed")
+	}
+	if c := strings.Count(got, "## Notes\n"); c != 1100 {
+		t.Fatalf("want 1100 Notes sections, got %d", c)
 	}
 }
