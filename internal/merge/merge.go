@@ -319,12 +319,29 @@ func alignRepeats(base, ours, theirs []Block) {
 	}
 }
 
+// maxAlignCells caps alignCopies' table (about 8 MB of ints): a heading
+// repeated hundreds of times in one MEMORY.md stays well under it.
+const maxAlignCells = 1 << 20
+
 // alignCopies matches the bodies in a to the bodies in b, preserving order,
 // and returns for each element of a the index of its match in b, or -1.
 // Equal bodies are matched first (a longest common subsequence); between two
 // such anchors, unmatched elements of a and b pair up in order.
+//
+// Over maxAlignCells the table is not built: the copies pair up by position,
+// the rule used between anchors, so memory stays linear in the copy count.
 func alignCopies(a, b []string) []int {
 	n, m := len(a), len(b)
+	if (n+1)*(m+1) > maxAlignCells {
+		match := make([]int, n)
+		for i := range match {
+			match[i] = -1
+			if i < m {
+				match[i] = i
+			}
+		}
+		return match
+	}
 	// lcs[i][j] is the length of the longest common subsequence of a[i:] and b[j:].
 	lcs := make([][]int, n+1)
 	for i := range lcs {
