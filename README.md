@@ -229,7 +229,7 @@ Pre-release and pre-1.0: config format and on-disk layout can still change.
 `v0.5.0-ev.2` is the fork's current release. It builds on `v0.5.0-ev.1`: routing fails
 closed under very large directories, a repo (not the daemon) is held when its
 private-only check fails, the hook and the daemon have a performance budget, and
-budget archives test the release's own binaries. `v0.5.0-ev.2` adds fixes: a repo's
+budget archives test the release's own binaries. `v0.5.0-ev.2` adds fixes, among them: a repo's
 own git config can no longer run a program through memsync's git calls. The
 [CHANGELOG](CHANGELOG.md#v050-ev2-2026-11-01) says how to upgrade.
 Each release's changes are in the [CHANGELOG](CHANGELOG.md). Open work is in
