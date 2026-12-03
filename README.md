@@ -74,11 +74,11 @@ must be on your `PATH`.
 
 Each [release](https://github.com/Exploded-views/claude-utils/releases) has an
 archive per platform (`linux`, `darwin` and `windows`, each `amd64` and `arm64`)
-and a `SHA256SUMS` file. The current one, `v0.5.0-ev.1`, is a pre-release. On
+and a `SHA256SUMS` file. The current one, `v0.5.0-ev.2`, is a pre-release. On
 Linux or macOS:
 
 ```sh
-TAG=v0.5.0-ev.1
+TAG=v0.5.0-ev.2
 PLATFORM=linux-amd64        # linux-arm64, darwin-amd64 or darwin-arm64
 NAME=claude-utils-$TAG-$PLATFORM
 URL=https://github.com/Exploded-views/claude-utils/releases/download/$TAG
@@ -86,7 +86,7 @@ curl -fLO "$URL/$NAME.tar.gz" -O "$URL/SHA256SUMS"
 grep " $NAME.tar.gz\$" SHA256SUMS | shasum -a 256 -c -
 tar -xzf "$NAME.tar.gz"
 mkdir -p ~/.local/bin && cp "$NAME/claude-memsync" "$NAME/claude-memmerge" ~/.local/bin/
-claude-memsync version      # claude-memsync v0.5.0-ev.1
+claude-memsync version      # claude-memsync v0.5.0-ev.2
 ```
 
 Do not extract an archive that does not verify. It must print `<archive>: OK`. The plain
@@ -226,11 +226,12 @@ Both come from upstream unchanged.
 ## Status
 
 Pre-release and pre-1.0: config format and on-disk layout can still change.
-`v0.5.0-ev.1` is the fork's current release; it makes routing fail closed under
-very large directories, holds a repo (not the daemon) when its private-only check
-fails, adds a performance budget for the hook and the daemon, and ships budget
-archives that test the release's own binaries (the
-[CHANGELOG](CHANGELOG.md#v050-ev1-2026-10-30) says how to upgrade).
+`v0.5.0-ev.2` is the fork's current release. It builds on `v0.5.0-ev.1`: routing fails
+closed under very large directories, a repo (not the daemon) is held when its
+private-only check fails, the hook and the daemon have a performance budget, and
+budget archives test the release's own binaries. `v0.5.0-ev.2` adds fixes, among them: a repo's
+own git config can no longer run a program through memsync's git calls. The
+[CHANGELOG](CHANGELOG.md#v050-ev2-2026-11-01) says how to upgrade.
 Each release's changes are in the [CHANGELOG](CHANGELOG.md). Open work is in
 [docs/fork.md](docs/fork.md#known-follow-ups) and the
 [issues](https://github.com/Exploded-views/claude-utils/issues).
