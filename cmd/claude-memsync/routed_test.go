@@ -326,6 +326,9 @@ func TestRouted_ReloadKeepsOldTableWhenKindContradictsRemote(t *testing.T) {
 	if set.Router.Decide("-b").Repo != "" || set.Router.Decide("-a").Repo != "a" {
 		t.Fatal("reload accepted a kind that contradicts the remote")
 	}
+	if !strings.Contains(set.reloadErr, set.Path) || !strings.Contains(set.reloadErr, "restart") {
+		t.Fatalf("the refusal should name %s and say a restart re-reads config.json: %q", set.Path, set.reloadErr)
+	}
 	// Control: the same file with the matching kind is accepted.
 	if err := os.WriteFile(set.Path, []byte(routesFor("client", ruleA+","+ruleB)), 0600); err != nil {
 		t.Fatal(err)

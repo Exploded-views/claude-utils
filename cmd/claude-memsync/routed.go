@@ -602,6 +602,7 @@ func (s *routedSet) reload() {
 				continue
 			}
 			if err = checkKindAgainstRemote(name, f.Repos[name].Kind, cfg.RemoteURL); err != nil {
+				err = fmt.Errorf("%s: %w (the remote is read from config.json at start; a restart re-reads it)", s.Path, err)
 				break
 			}
 		}
