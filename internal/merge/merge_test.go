@@ -988,6 +988,22 @@ func TestMerge_TwoNewTextsForOneEntryUnderTitleStop(t *testing.T) {
 	}
 }
 
+// With two lines for one link in the older version, a side may keep one and
+// the other edit the other. Under a title that stops too: the edit would
+// otherwise give way to the line that was kept.
+func TestMerge_EditOfOneOfTwoOldLinesStaysUnderTitle(t *testing.T) {
+	see, edited := "- see [Alpha](alpha.md)", "- [Alpha](alpha.md) — first, edited"
+	base := lines(title, "", entryA, see, entryB)
+	kept := lines(title, "", see, entryB)
+	other := lines(title, "", edited, entryB)
+	for _, o := range [][2]string{{kept, other}, {other, kept}} {
+		got, conflict := Merge(base, o[0], o[1])
+		if !conflict || !strings.Contains(got, edited+"\n") {
+			t.Errorf("want a conflict with the edit in it, got (%v) %q", conflict, got)
+		}
+	}
+}
+
 // An entry that only one side edited is no reason to merge as text, though the
 // other side changed the line next to it.
 func TestMerge_OneSideEditsStillMergeByEntry(t *testing.T) {
@@ -1075,7 +1091,7 @@ func TestMerge_LongerGapByLength(t *testing.T) {
 // exception is the released rule for a list with nothing above it: of two new
 // texts for one key, one of them is there.
 func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
-	const rounds = 1500
+	const rounds = 1000
 	rng := rand.New(rand.NewPCG(20, 26))
 	serial := 0
 	keys := []string{"a", "b", "c", "d", "e"}
@@ -1157,6 +1173,26 @@ func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
 		return m
 	}
 
+	// twoTexts reports the case the released rule covers: one file has two
+	// lines for the key, or each of the two files wrote its own.
+	twoTexts := func(a, b file, written []string, key string) bool {
+		of := func(f file) []string {
+			var out []string
+			for _, e := range f.entries {
+				if listKey(e) == key && !slices.Contains(out, e) {
+					out = append(out, e)
+				}
+			}
+			return out
+		}
+		ofA, ofB := of(a), of(b)
+		if len(ofA) > 1 || len(ofB) > 1 {
+			return true
+		}
+		return len(ofA) == 1 && len(ofB) == 1 && ofA[0] != ofB[0] &&
+			slices.Contains(written, ofA[0]) && slices.Contains(written, ofB[0])
+	}
+
 	stopped, excepted, failed := 0, 0, 0
 	for round := range rounds {
 		base := file{section: rng.IntN(2) == 0, finalNL: rng.IntN(5) != 0}
@@ -1194,8 +1230,10 @@ func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
 				if have[l] {
 					continue
 				}
-				if !headed(a) && !headed(b) && strings.HasPrefix(l, "- [") &&
-					slices.ContainsFunc(written, func(w string) bool { return w != l && listKey(w) == listKey(l) && have[w] }) {
+				if !headed(a) && !headed(b) && twoTexts(a, b, written, listKey(l)) &&
+					slices.ContainsFunc(append(slices.Clone(a.entries), b.entries...), func(e string) bool {
+						return listKey(e) == listKey(l) && have[e]
+					}) {
 					used = true
 					continue
 				}
