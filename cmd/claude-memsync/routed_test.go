@@ -295,6 +295,47 @@ func TestRouted_ReloadSwapsTableAndKeepsOldOnBadFile(t *testing.T) {
 	}
 }
 
+func TestRouted_ReloadKeepsOldTableWhenKindContradictsRemote(t *testing.T) {
+	cfgs := routedHost(t, []string{"personal", "a"}, "personal", nil)
+	a := cfgs["a"]
+	a.RemoteURL = "git@github.com:org/mem-client-acme.git"
+	if err := config.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	routesFor := func(kind, routes string) string {
+		return `{"repos":{"personal":{"config":"` + cfgs["personal"].Path() + `","kind":"personal"},"a":{"config":"` + a.Path() + `","kind":"` + kind + `"}},"personal":"personal","routes":[` + routes + `]}`
+	}
+	ruleA := `{"folder":"-a","repo":"a"}`
+	ruleB := `{"folder":"-b","repo":"a"}`
+	if err := os.WriteFile(os.Getenv(routesEnv), []byte(routesFor("client", ruleA)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := loadRouted(os.Getenv(routesEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Router.Decide("-a").Repo != "a" {
+		t.Fatal("setup")
+	}
+	// Relabel the client repo as a project and add a rule: the remote says
+	// client, so the reload must be refused and the old table kept.
+	if err := os.WriteFile(set.Path, []byte(routesFor("project", ruleA+","+ruleB)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	set.reload()
+	if set.Router.Decide("-b").Repo != "" || set.Router.Decide("-a").Repo != "a" {
+		t.Fatal("reload accepted a kind that contradicts the remote")
+	}
+	// Control: the same file with the matching kind is accepted.
+	if err := os.WriteFile(set.Path, []byte(routesFor("client", ruleA+","+ruleB)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	set.reload()
+	if set.Router.Decide("-b").Repo != "a" {
+		t.Fatal("reload refused a good file")
+	}
+}
+
 func TestRouted_DeadLoopIsRecordedAndRestartedWithBackoff(t *testing.T) {
 	routedHost(t, []string{"personal", "projects"}, "personal", nil)
 	set, err := loadRouted(os.Getenv(routesEnv))
