@@ -372,6 +372,16 @@ func TestCandidatesFoldCaseOnCaseInsensitiveHosts(t *testing.T) {
 	}
 }
 
+// setOldMtime dates a dir an hour back, so that the next change to it moves its
+// mtime even within one tick of the file system's clock.
+func setOldMtime(t *testing.T, dir string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A folder whose directory did not exist when it was first asked about is
 // found once the directory is made: the remembered answer is re-checked.
 func TestMemoizedAnswerSeesDirCreatedLater(t *testing.T) {
@@ -379,6 +389,7 @@ func TestMemoizedAnswerSeesDirCreatedLater(t *testing.T) {
 	if err := os.MkdirAll(big, 0700); err != nil {
 		t.Fatal(err)
 	}
+	setOldMtime(t, big)
 	r := memoRouter()
 	dir := filepath.Join(big, "later")
 	if got := r.Candidates(escape(dir)); len(got) != 0 {

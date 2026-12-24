@@ -173,6 +173,7 @@ func TestPathGlobAgainstRealCandidates(t *testing.T) {
 		Rule{Path: filepath.ToSlash(filepath.Join(root, "clients", "a")) + "/**", Repo: "client-a"},
 		Rule{Path: filepath.ToSlash(root) + "/**", Repo: "projects"},
 	)
+	setOldMtime(t, root)
 	r := New(f, func(string) bool { return true })
 	r.Logf = func(string, ...any) {}
 	if d := r.Decide(escape(dir)); d.Repo != "client-a" {
