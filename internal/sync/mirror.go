@@ -190,10 +190,11 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 
 			case !cExists && mExists:
 				// Not in manifest → new from another PC.
-				if err := os.MkdirAll(claudeMem, 0700); err != nil {
-					return rep, err
+				err := replaceNote(r, hash, name, func() noteText { return noteText{} }, noteText{true, mBytes})
+				if errors.Is(err, errNoteChanged) {
+					continue // written here just now: the next Reconcile compares it
 				}
-				if err := writeAtomic(cp, mBytes); err != nil {
+				if err != nil {
 					return rep, fmt.Errorf("write claude %s: %w", cp, err)
 				}
 				rep.CopiedToClaude = append(rep.CopiedToClaude, rel)
@@ -211,7 +212,11 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 					merged, conflict = merge.Merge("", string(cBytes), string(mBytes))
 				}
 				if !conflict {
-					if err := writeAtomic(cp, []byte(merged)); err != nil {
+					err := replaceNote(r, hash, name, func() noteText { return noteText{true, cBytes} }, noteText{true, []byte(merged)})
+					if errors.Is(err, errNoteChanged) {
+						continue // edited just now: the next Reconcile compares it
+					}
+					if err != nil {
 						return rep, err
 					}
 					if err := writeAtomic(mp, []byte(merged)); err != nil {
@@ -281,30 +286,6 @@ func CopyToMirror(r Roots, hash, name string) error {
 // decrypt. It is never written into the Claude tree, where it would replace a
 // note with unreadable bytes.
 var ErrCiphertext = errors.New("file holds ciphertext this host cannot read; left pending")
-
-// CopyToClaude copies a single mirror-side file back into Claude's tree.
-// Used after a `git pull` brings in remote changes.
-func CopyToClaude(r Roots, hash, name string) error {
-	src := filepath.Join(r.Mirror, hash, "memory", name)
-	dst := filepath.Join(r.Claude, hash, "memory", name)
-	if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
-		return err // the caller treats a vanished source as a delete (but see RemoveFromMirror)
-	}
-	if skipIfLinked(r, hash, name) {
-		return nil
-	}
-	b, err := readRegular(src)
-	if err != nil {
-		return err
-	}
-	if agecrypt.IsCiphertext(b) {
-		return ErrCiphertext
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
-		return err
-	}
-	return writeAtomic(dst, b)
-}
 
 // RemoveFromMirror handles a Claude-side delete: remove the corresponding
 // mirror file so the next commit propagates the deletion.
@@ -416,16 +397,25 @@ func warnNotRegular(p string, t fs.FileMode) {
 var renameFile = os.Rename
 
 func writeAtomic(path string, content []byte) error {
+	return writeAtomicIf(path, content, func() error { return nil })
+}
+
+// writeAtomicIf is writeAtomic that asks once more, when only the rename is
+// left, whether the file may be replaced.
+func writeAtomicIf(path string, content []byte, ok func() error) error {
 	dir := filepath.Dir(path)
 	tmp := filepath.Join(dir, fmt.Sprintf(".%s.%s.tmp", filepath.Base(path), randSuffix()))
 	if err := os.WriteFile(tmp, content, 0600); err != nil {
 		return err
 	}
-	if err := renameFile(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
+	err := ok()
+	if err == nil {
+		err = renameFile(tmp, path)
 	}
-	return nil
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 func randSuffix() string {

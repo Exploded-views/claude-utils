@@ -210,6 +210,14 @@ commits.
   base, the `~/.claude` copy wins and the mirror copy is kept as
   `<name>.from-remote-<random>`, once however often the same copy is set aside.
   Conflict markers are never written.
+- A pulled change replaces or deletes a note in `~/.claude` only if the copy there
+  is still the version last synced. A note you changed since, for example while the
+  pull ran, stays as it is. The incoming version is merged into a `MEMORY.md` when
+  that is clean, else it is kept as `<name>.from-remote-<random>` next to the
+  mirror copy, and the log says how many notes were left (`propagate: N note(s)
+  changed here since the last sync left as they are`). The next cycle shares yours.
+- While a host cannot decrypt its repo, the notes you write stay in `~/.claude` only
+  and are not copied into the mirror; the first cycle after its admission shares them.
 - A list in a `MEMORY.md` section (or before the first section) is merged entry
   by entry, also under a `# Title` or lines of text, which are merged apart, as
   text. An entry is known by its first link, else by its whole line.
@@ -2097,8 +2105,10 @@ commit and no push. Every command that would commit refuses with a clear message
 shows `read-only`. The setting is `readOnly: true` in config.json; it is kept
 across a re-init, so an `init --force` never makes a read-only host writable. The
 remote must already hold the repo: a read-only host cannot make its first commit.
-A note you write locally on a read-only host stays local, and a pulled version of
-the same note replaces it.
+A note you write locally on a read-only host stays local, and the repo's version of
+the same note replaces it. The text it replaces is kept first, in
+`~/.claudesync/.state/replaced/<project>/<name>.<id>`, once per text; nothing
+removes these files, so delete them when you no longer need them.
 
 Give such a host a deploy key **without** write access (`gh repo deploy-key add
 <key-file> -t <label>`, leaving out `-w`), so GitHub itself refuses a push. In

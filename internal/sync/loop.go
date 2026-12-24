@@ -61,6 +61,7 @@ type Loop struct {
 	lastMaint  time.Time
 	ctx        context.Context // Run's ctx; housekeeping derives its timeout from it
 	expiryOnce sync.Once
+	waiting    bool // the last key check that gave an answer said keyless
 }
 
 // errRekeyUnfinished ends a cycle on a repo whose rekey-pq is unfinished.
@@ -247,11 +248,14 @@ func (l *Loop) Expired() bool {
 func (l *Loop) keyless(repo *gitwt.Repo) bool {
 	err := agecrypt.CheckKeyed(repo)
 	if errors.Is(err, agecrypt.ErrKeyless) {
+		l.waiting = true
 		log.Println("encryption: keyless, syncing stopped:", err)
 		return true
 	}
 	if err != nil {
 		log.Println("encryption: key check failed:", err)
+	} else {
+		l.waiting = false
 	}
 	return false
 }
@@ -486,6 +490,14 @@ func (l *Loop) handleEvent(watcher *fsnotify.Watcher, roots Roots, ev fsnotify.E
 	hash, name := parts[0], parts[2]
 	if shouldIgnoreFile(name) || !roots.owns(hash) {
 		return false, nil
+	}
+	if l.waiting {
+		// Nothing is committed while the host is keyless, so a mirrored note
+		// would stay an uncommitted file in the sync repo, and git refuses to
+		// pull over it as soon as a member pushes one of that name: the
+		// admission itself would never arrive. The note stays in the Claude
+		// tree; a Reconcile after the admission takes it from there.
+		return true, nil
 	}
 
 	switch {
@@ -762,7 +774,9 @@ func levelWithTracking(out string) bool {
 // propagateChanges replays the file changes between pre and post revisions
 // from the mirror back into Claude's tree. Paths in skip (parked, so the
 // mirror copy is not the user's) are left alone; that test is on the sync-repo
-// path and comes before any mapping to a Claude folder.
+// path and comes before any mapping to a Claude folder. A Claude copy that is
+// not the version at pre was changed here since and is not replaced or deleted
+// (see claude_write.go).
 func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[string]bool, g *pathGuard) error {
 	// -z: "<status>\0<path>\0", or "<status>\0<old>\0<new>\0" for a rename
 	// or copy. Unlike the line format, it never quotes or splits a name.
@@ -771,12 +785,30 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 		return err
 	}
 	fields := strings.Split(out, "\x00")
-	pending := 0
+	pending, kept := 0, 0
 	defer func() {
+		if kept > 0 {
+			// The count only: a path may match the denylist.
+			log.Printf("propagate: %d note(s) changed here since the last sync left as they are; incoming versions kept as .from-remote-*", kept)
+		}
 		if pending > 0 {
 			log.Printf("propagate: %d file(s) hold ciphertext this host cannot read; left pending", pending)
 		}
 	}()
+	// before is a note at pre: the version last synced.
+	before := func(path string) func() noteText {
+		return func() noteText {
+			b, ok := blobAt(repo, pre, path)
+			return noteText{ok, b}
+		}
+	}
+	drop := func(hash, name, path string) {
+		if err := replaceNote(roots, hash, name, before(path), noteText{}); errors.Is(err, errNoteChanged) {
+			kept++
+		} else if err != nil {
+			log.Printf("propagate %s: %v", g.Path(path), g.Err(err))
+		}
+	}
 	for i := 0; i < len(fields); {
 		status := fields[i]
 		i++
@@ -797,7 +829,7 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 		path := paths[want-1]
 		if status[0] == 'R' && !skip[paths[0]] {
 			if hash, name, ok := splitMirrorPath(paths[0]); ok && roots.owns(hash) {
-				_ = os.Remove(filepath.Join(roots.Claude, hash, "memory", name))
+				drop(hash, name, paths[0])
 			}
 		}
 		if skip[path] {
@@ -809,9 +841,13 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 		}
 		switch status[0] {
 		case 'D':
-			_ = os.Remove(filepath.Join(roots.Claude, hash, "memory", name))
+			drop(hash, name, path)
 		default:
-			if err := CopyToClaude(roots, hash, name); errors.Is(err, ErrCiphertext) {
+			left, err := takeIncoming(roots, hash, name, before(path))
+			if left {
+				kept++
+			}
+			if errors.Is(err, ErrCiphertext) {
 				pending++
 			} else if err != nil {
 				log.Printf("propagate %s: %v", g.Path(path), g.Err(err))
@@ -858,8 +894,12 @@ func refreshMemoryWatches(w *fsnotify.Watcher, claudeRoot string) error {
 
 // refreshManifest rebuilds the manifest from the current Claude tree state
 // and saves it. Called after every successful flush so that the next
-// Reconcile reasons against an up-to-date "as of last sync" snapshot.
+// Reconcile reasons against an up-to-date "as of last sync" snapshot. Nothing
+// is synced while the host is keyless, so the snapshot stays as it is.
 func (l *Loop) refreshManifest(roots Roots) {
+	if l.waiting {
+		return
+	}
 	m, err := BuildFromClaudeTreeOwned(roots.Claude, roots.Owns)
 	if err != nil {
 		l.logln("build manifest:", newPathGuard(l.Cfg).Err(err))
