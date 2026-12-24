@@ -206,10 +206,24 @@ commits.
   git via `.gitattributes` (`MEMORY.md merge=claude-memory-index`).
 - `MEMORY.md` edited on both PCs is merged by section on every cycle (Reconcile),
   not only at init. A merge that is clean is written to both sides. When it
-  conflicts, e.g. a section edited on one side only, which has no common base,
-  the `~/.claude` copy wins and the mirror copy is kept as
+  conflicts, e.g. a section of text edited on one side only, which has no common
+  base, the `~/.claude` copy wins and the mirror copy is kept as
   `<name>.from-remote-<random>`, once however often the same copy is set aside.
   Conflict markers are never written.
+- A list in a `MEMORY.md` section (or before the first section) is merged entry
+  by entry, also under a `# Title` or lines of text, which are merged apart, as
+  text. An entry is known by its first link, else by its whole line.
+  - An entry stays deleted when one PC removed it and the other left it as it
+    was. If the other PC edited it, the edited entry stays. With no common base
+    nothing counts as deleted.
+  - Entries both PCs added at one place get the same order on either PC. When a
+    PC moved entries, or there is no common base, the merging PC's order is kept.
+  - Text after the list, an entry over several lines or a nested list is not
+    merged this way: it is merged as text and can conflict. So is a list under a
+    title or text in which two different lines carry the same first link (with no
+    common base, also one line on each PC, such as two texts for one entry). (With
+    nothing above the list, such lines are combined into one entry, as before,
+    and nested items are combined with nothing counted as deleted.)
 - Two PCs editing the same lines of the same committed file is rare in practice
   (each memory file has a unique filename per topic). When it happens the pull
   never leaves conflict markers in your files; see

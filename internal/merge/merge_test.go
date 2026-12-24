@@ -745,3 +745,52 @@ func TestMerge_TwoLinesOneLinkUnderTitleBothKept(t *testing.T) {
 		t.Fatalf("got (%v) %q, want %q", conflict, got, want)
 	}
 }
+
+// With an empty base, two texts for one entry under a title stop the merge, so
+// Reconcile keeps both files: a union would drop one of the two lines.
+func TestMerge_EmptyBaseTwoTextsForOneEntryUnderTitleStops(t *testing.T) {
+	a := lines(title, "", entryA)
+	b := lines(title, "", entryA2)
+	for _, c := range [][2]string{{a, b}, {b, a}} {
+		got, conflict := Merge("", c[0], c[1])
+		if !conflict || !strings.Contains(got, entryA+"\n") || !strings.Contains(got, entryA2+"\n") {
+			t.Errorf("want a conflict with both lines, got (%v) %q", conflict, got)
+		}
+	}
+}
+
+// The blank line under a title is kept when only one side has one, whichever
+// side that is.
+func TestMerge_BlankLineBeforeListSameEitherWay(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, entryA),
+		lines(title, entryA, entryB),
+		lines(title, "", entryA, entryC),
+		lines(title, "", entryA, entryB, entryC))
+}
+
+// A side whose list is gone may leave only text. The text and the other side's
+// new entry stay on lines of their own.
+func TestMerge_TextOnOneSideListOnOther(t *testing.T) {
+	text := lines("Moved elsewhere.")
+	list := lines(entryA)
+	for _, c := range [][2]string{{text, list}, {list, text}} {
+		got, conflict := Merge("", c[0], c[1])
+		if want := lines("Moved elsewhere.", entryA); conflict || got != want {
+			t.Errorf("got (%v) %q, want %q", conflict, got, want)
+		}
+	}
+}
+
+// A nested list is unioned as before, with nothing counted as deleted: a part
+// could otherwise lose the entry it belongs to.
+func TestMerge_NestedListKeepsTheUnion(t *testing.T) {
+	part := "  - a part of it"
+	got, conflict := Merge(
+		lines(entryA, part, entryB),
+		lines(entryA, part),
+		lines(entryA, part, entryB, entryC))
+	if want := lines(entryA, part, entryB, entryC); conflict || got != want {
+		t.Fatalf("got (%v) %q, want %q", conflict, got, want)
+	}
+}
