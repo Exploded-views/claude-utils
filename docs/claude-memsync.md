@@ -1440,7 +1440,7 @@ A denied folder's memory files and `*.jsonl` transcripts are never read for sync
 
 Each denied folder is logged once, by a short hash of its name and the reason, never by name or note contents. Keep rules for your own repos narrow (`github.com/<you>/*`, never `*`): a client's folder can only reach an own repo through an own rule.
 
-Rules are read once, at start; the denial decisions are re-checked on each pull tick, so a new checkout or a changed `origin` is noticed. Restart the daemon after editing `routes.json`.
+The daemon re-reads `routes.json` on each pull tick (the smallest `pullIntervalSec` of its repos, at most an hour) and re-checks the denial decisions then too, so an edited rule or alias, a new checkout or a changed `origin` is picked up within one tick. A file that no longer parses leaves the previous rules in force, and the routing log line for it is written once. Restarting applies an edit at once, but a daemon restarted with a file that does not parse does not start, so sync stops: check the file before you restart. Which repos the daemon runs, and each repo's `config.json`, are fixed at start. A rule naming a repo added to `repos` after start denies its folders until a restart; a repo removed from `repos` stops owning folders at the next tick, but its loop runs until a restart. Restart after adding or removing a repo, after changing a repo's `kind` or `config`, and after adding a `registry` (the related fetch and suggestion refresh are set up only at start).
 
 ### Renamed or transferred repos
 
@@ -1450,7 +1450,7 @@ Renaming a repo, or transferring it to another owner (`github.com/<old-owner>/<r
 { "remote": "github.com/<new-owner>/<repo>", "aliases": ["github.com/<old-owner>/<repo>"], "repo": "projects" }
 ```
 
-`aliases` (remote rules only, lowercased, globs like `remote`) match exactly as the main pattern does. Restart the daemon after editing.
+`aliases` (remote rules only, lowercased, globs like `remote`) match exactly as the main pattern does. Edits apply at the next pull tick (restart to apply them at once).
 
 As a safety net, when a folder is first routed by a remote rule the daemon also records the checkout's root commit(s) (`git rev-list --max-parents=0 HEAD`), the remote key, and the names its rules listed, in `identity.json` next to `owners.json`. If the remote key of that same folder later changes:
 
@@ -1500,7 +1500,7 @@ claude-memsync route home --suggest        # print one suggestion and why; chang
 claude-memsync route home --ask            # list the repos by kind, read one choice (terminal only)
 ```
 
-The suggestion comes from hints only: on macOS the personal repo (if configured); else an `orch` repo, then an `infra` repo, configured on this host; else `deny`. A home folder already pinned to the personal repo keeps that pin. `--ask` numbers the repos under personal / project / infra / orch / client / deny, marks the suggestion, and applies the choice you type (a number, a name, or Enter for the suggestion); without a terminal it refuses and tells you to pass the repo. `deny` never removes the pin, so a broader rule behind it cannot take the folder. Any change whose resulting route goes from a `client` or `orch` repo to any other repo (repos carry no client name, so another client's repo counts too), or from denied to a non-client repo on a host that keeps client or orch repos (including `--unpin`), needs `--confirm-move-out-of-client`; a move out of a client repo is logged like any other. The edit is atomic and happens under `routes.json.lock`; restart the daemon afterwards.
+The suggestion comes from hints only: on macOS the personal repo (if configured); else an `orch` repo, then an `infra` repo, configured on this host; else `deny`. A home folder already pinned to the personal repo keeps that pin. `--ask` numbers the repos under personal / project / infra / orch / client / deny, marks the suggestion, and applies the choice you type (a number, a name, or Enter for the suggestion); without a terminal it refuses and tells you to pass the repo. `deny` never removes the pin, so a broader rule behind it cannot take the folder. Any change whose resulting route goes from a `client` or `orch` repo to any other repo (repos carry no client name, so another client's repo counts too), or from denied to a non-client repo on a host that keeps client or orch repos (including `--unpin`), needs `--confirm-move-out-of-client`; a move out of a client repo is logged like any other. The edit is atomic and happens under `routes.json.lock`; the daemon applies it at its next pull tick, or at once after a restart (a repo added to `repos` after start needs a restart first; see the routing rules above).
 
 To start a new host from another one, publish a template from a host that already works, then inherit it:
 
