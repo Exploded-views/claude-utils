@@ -216,13 +216,16 @@ commits.
   that is clean, else it is kept as `<name>.from-remote-<random>` next to the
   mirror copy, and the log says how many notes were left (`propagate: N note(s)
   changed here since the last sync left as they are`). The next cycle shares yours.
-  If a merge drops a line of yours, for example a second entry for the same link,
-  your text is first kept in `~/.claudesync/.state/replaced`.
+  If a merge drops a line of yours that is not committed yet, for example a second
+  entry for the same link, your text is first kept in `~/.claudesync/.state/replaced`.
+  A line that was committed and is dropped when git merges stays only in the commit
+  from before the pull, which git removes after some weeks.
 - The last look at a note and its replacement are two steps, normally well under a
   millisecond apart: a text saved exactly between them, or written afterwards by a
   program that already had the file open, is replaced without a copy.
 - While a host cannot decrypt its repo, the notes you write stay in `~/.claude` only
-  and are not copied into the mirror; the first cycle after its admission shares them.
+  and are not copied into the mirror; the first cycle after its admission shares them,
+  once the changed recipients are accepted.
   A version before v0.5.0-ev.3 did copy them. If such a host is still not admitted
   after the upgrade, look at `git -C ~/.claudesync status` and move the new notes it
   lists under `projects/` to another folder; the notes in `~/.claude` stay.
