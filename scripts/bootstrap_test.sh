@@ -500,13 +500,12 @@ ORGARGS=(--org-token-cmd "secret-tool read x" --delete-org-token-file); runboot 
 check "--delete-org-token-file without --org-token-file is a usage error (exit 2)" bash -c "[ $RC -eq 2 ] && printf '%s' \"\$1\" | grep -q 'only valid with --org-token-file'" _ "$OUT"
 check "usage error: the shared test token file was not touched" [ -e "$BASE/orgtoken" ]
 newhome td10; mktok
+tokrun --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
+check "missing check key (--dry-run): the plan says that the pause of a real run deletes the token file, and keeps it now" bash -c "[ -f '$TF' ] && printf '%s\n' \"\$1\" | grep 'the real run pauses' | grep -q 'deletes the org token file'" _ "$OUT"
 tokrun --yes --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
-check "a pause for a missing check key changes nothing: the token file is still there for the next run" bash -c "[ $RC -eq 3 ] && [ -f '$TF' ] && [ \"\$(cat '$TF')\" = '$ORGTOK' ]"
-check "a pause that leaves the token file says so, and who deletes it" bash -c "printf '%s\n' \"\$1\" | grep -F '$TF' | grep -q 'still there.*next real run deletes it.*delete it yourself'" _ "$OUT"
-check "a pause that leaves the token file: the token is not in the output" notoken
-mkdir -p "$H/.config/claude-memsync"; cp "$BASE/app.pem" "$H/.config/claude-memsync/memsync-check.pem"; chmod 600 "$H/.config/claude-memsync/memsync-check.pem"
-tokrun --yes --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
-check "the run after the pause deletes the token file" bash -c "[ $RC -ne 3 ] && [ ! -e '$TF' ]"
+check "token file deleted: gone after a pause for a missing check key too" bash -c "[ $RC -eq 3 ] && [ ! -e '$TF' ]"
+check "a pause that deletes the token file says so, and that the rerun needs a new one" bash -c "printf '%s\n' \"\$1\" | grep -F '$TF' | grep -q 'is deleted now.*copy a new one'" _ "$OUT"
+check "a pause that deletes the token file: the token is not in the output" notoken
 newhome td9; mktok
 SH_OUT="$BASE/sig.out"; rm -f "$SH_OUT"
 (HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" STUB_HANG=1 STUB_TOKEN="$TOKEN" STUB_ORG_TOKEN="$ORGTOK" REAL_DIR="$REAL" GIT_CONFIG_NOSYSTEM=1 \
