@@ -1086,10 +1086,42 @@ func TestMerge_LongerGapByLength(t *testing.T) {
 		long+lines(entryB, entryC))
 }
 
+// With nothing above the list, two lines with one link count as one entry only
+// when both sides have a list. Against an emptied list both lines stay.
+func TestMerge_TwoLinesOneLinkAgainstAnEmptiedList(t *testing.T) {
+	see := "- see [Alpha](alpha.md)"
+	emptied := lines("## S")
+	added := lines("## S", entryA, see, entryB)
+	for _, c := range []struct {
+		name, base string
+		conflict   bool
+	}{
+		{"both changed the older list", lines("## S", entryA, entryB), true},
+		{"no older version", "", false},
+	} {
+		for _, o := range [][2]string{{emptied, added}, {added, emptied}} {
+			got, conflict := Merge(c.base, o[0], o[1])
+			if conflict != c.conflict || !strings.Contains(got, entryA+"\n") || !strings.Contains(got, see+"\n") {
+				t.Errorf("%s: got (conflict=%v) %q, want conflict=%v with both lines", c.name, conflict, got, c.conflict)
+			}
+		}
+	}
+}
+
+// Where each link has one line, an emptied list still merges.
+func TestMerge_EmptiedListAgainstOneLinePerLinkMerges(t *testing.T) {
+	sameEitherWay(t,
+		lines("## S", entryA, entryB),
+		lines("## S"),
+		lines("## S", entryA, entryB, entryC),
+		lines("## S", entryA, entryB, entryC))
+}
+
 // Many small made-up files, a fixed seed: whatever either side wrote anew is in
 // the result on a line of its own, or the merge reports a conflict. The one
 // exception is the released rule for a list with nothing above it: of two new
-// texts for one key, one of them is there.
+// texts for one key, one of them is there. It holds only where both files have a
+// list.
 func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
 	const rounds = 1000
 	rng := rand.New(rand.NewPCG(20, 26))
@@ -1194,6 +1226,7 @@ func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
 	}
 
 	stopped, excepted, failed := 0, 0, 0
+	var lost []int // rounds with a line gone
 	for round := range rounds {
 		base := file{section: rng.IntN(2) == 0, finalNL: rng.IntN(5) != 0}
 		if rng.IntN(2) == 0 {
@@ -1230,12 +1263,16 @@ func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
 				if have[l] {
 					continue
 				}
-				if !headed(a) && !headed(b) && twoTexts(a, b, written, listKey(l)) &&
+				if !headed(a) && !headed(b) && len(a.entries) > 0 && len(b.entries) > 0 &&
+					twoTexts(a, b, written, listKey(l)) &&
 					slices.ContainsFunc(append(slices.Clone(a.entries), b.entries...), func(e string) bool {
 						return listKey(e) == listKey(l) && have[e]
 					}) {
 					used = true
 					continue
+				}
+				if !slices.Contains(lost, round) {
+					lost = append(lost, round)
 				}
 				if failed++; failed <= 3 {
 					t.Errorf("round %d: %q is gone without a conflict\nbase %q\nours %q\ntheirs %q\ngot %q",
@@ -1251,7 +1288,7 @@ func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
 		}
 	}
 	if failed > 0 {
-		t.Errorf("%d lines gone without a conflict", failed)
+		t.Errorf("%d lines gone without a conflict, in rounds %v", failed, lost)
 	}
 	t.Logf("%d rounds, %d stopped, %d used the exception", rounds, stopped, excepted)
 }
