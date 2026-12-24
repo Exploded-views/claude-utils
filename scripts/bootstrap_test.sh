@@ -89,6 +89,11 @@ case "$1" in
     if [ "${STUB_401:-0}" = 1 ]; then echo "HTTP 401: Bad credentials" >&2; exit 1; fi
     if [ "${STUB_401:-0}" = 2 ]; then echo "error: connection reset by peer, port 4010" >&2; exit 1; fi
     f="$S/$(basename "$2").json"
+    # STUB_LOOK_ERR=<text>: the first STUB_LOOK_N (1) looks at a repo end with this error
+    if [ -n "${STUB_LOOK_ERR:-}" ]; then
+      echo look >>"$f.looks"
+      [ "$(wc -l <"$f.looks")" -gt "${STUB_LOOK_N:-1}" ] || { echo "$STUB_LOOK_ERR" >&2; exit 1; }
+    fi
     [ -f "$f" ] && { cat "$f"; exit 0; }
     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   repo)
@@ -99,6 +104,15 @@ case "$1" in
         # STUB_SWAP_TOKEN=<file>: the org token file is replaced by a symlink mid-run (it is no longer a plain file of ours)
         if [ -n "${STUB_SWAP_TOKEN:-}" ]; then rm -f "$STUB_SWAP_TOKEN"; ln -s "$STUB_SWAP_TO" "$STUB_SWAP_TOKEN"; fi
         case "$name" in "${STUB_SLOW:-/}") sleep 2 ;; esac   # a slow repo: output order must not follow finish order
+        # STUB_CREATE_ERR=<text>: the first STUB_CREATE_N (1) creates of a repo end with this error;
+        # STUB_CREATE_MADE=1: the repo was made all the same, only the answer was lost
+        if [ -n "${STUB_CREATE_ERR:-}" ]; then
+          echo create >>"$S/$name.creates"
+          if [ "$(wc -l <"$S/$name.creates")" -le "${STUB_CREATE_N:-1}" ]; then
+            [ "${STUB_CREATE_MADE:-0}" = 0 ] || echo '{"private": true, "visibility": "private"}' >"$S/$name.json"
+            echo "$STUB_CREATE_ERR" >&2; exit 1
+          fi
+        fi
         if [ "${STUB_PUBLIC:-0}" = 1 ]; then
           echo '{"private": false, "visibility": "public"}' >"$S/$name.json"
         else
@@ -988,6 +1002,35 @@ rundoc crewkit\ real
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 check "crewkit prompt: real run succeeds and installs the extracted binaries into the version dir" bash -c "[ $RC -eq 0 ] && [ -x '$H/.local/bin/claude-memsync' ] && readlink '$H/.local/bin/claude-memsync' | grep -q '/lib/claude-memsync/v' && [ ! -e '$H/.local/src/claude-utils-$SHA' ]"
 check "crewkit prompt: no go build, token file deleted" bash -c "[ ! -e '$STUB_DIR/go.log' ] && [ ! -e '$TF' ]"
+
+# ============================ passing GitHub errors =============================
+echo "--- a GitHub error that passes while a repo is looked up or made"
+export BOOTSTRAP_RETRY_WAITS="0 0"
+WRONG="GraphQL: Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug."
+creates() { grep -c 'repo create' "$STUB_DIR/gh.log" || true; }
+homelab() { runboot --host testhost --role homelab --yes; }
+newhome gp1
+STUB_CREATE_ERR="$WRONG" homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a create that fails once with a passing error is made again, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 2 ]"
+newhome gp2
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_MADE=1 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a create whose answer was lost is not made a second time: the repo is found and used" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp3
+STUB_CREATE_ERR="$WRONG" STUB_CREATE_N=9 homelab
+check "a create that goes on failing is given up after the second time, before any key; the end says that a rerun is safe" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 2 ] && [ ! -e '$H/.ssh/mem-infra-homelab_ed25519' ] && grep -q 'Something went wrong' <<<\"\$1\" && grep -q 'safe to run the same command again' <<<\"\$1\"" _ "$OUT"
+newhome gp4
+STUB_CREATE_ERR="HTTP 403: secondary rate limit; the request timed out" homelab
+check "a refusal is final, whatever else its text says: one create" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 1 ] && grep -q 'secondary rate limit' <<<\"\$1\"" _ "$OUT"
+newhome gp5
+STUB_LOOK_ERR="HTTP 503: Service Unavailable" homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a look that fails once with a passing error is made again, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp6
+STUB_LOOK_ERR="HTTP 502: Bad Gateway (request 14041)" STUB_LOOK_N=9 homelab
+check "no answer to the look is never taken for a missing repo: nothing is made" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 0 ] && grep -q 'cannot look up' <<<\"\$1\"" _ "$OUT"
+unset BOOTSTRAP_RETRY_WAITS
 
 quick_exit
 
