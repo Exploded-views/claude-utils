@@ -896,24 +896,23 @@ func eachOrder(t *testing.T, base, a, b, ab, ba string) {
 	}
 }
 
-func TestMerge_EmptyFileAgainstAnAdd(t *testing.T) {
-	// No heading: every entry is still there.
-	sameEitherWay(t, lines(entryA, entryB), "", lines(entryA, entryB, entryC), lines(entryA, entryB, entryC))
-
-	// Under a title: every entry is still there. The title goes, because the
-	// empty side changed it and the other did not; its blank line stays.
-	all := "\n\n" + lines(entryA, entryB, entryC)
-	eachOrder(t, lines(title, "", entryA, entryB), "", lines(title, "", entryA, entryB, entryC), all, all)
-
-	// Two sections, one changed: the unchanged one is gone, the changed one is
-	// there whole. The blank line stands for the empty file's preamble.
+// A file with nothing but blank lines has deleted nothing: the other side's
+// file is the result, as it is.
+func TestMerge_EmptyFileTakesTheOtherSide(t *testing.T) {
 	one := lines("## One", entryA, entryB, "")
-	eachOrder(t,
-		one+lines("## Two", entryC, entryD),
-		"",
-		one+lines("## Two", entryC, entryD, entryE),
-		"\n"+lines("## Two", entryC, entryD, entryE),
-		lines("## Two", entryC, entryD, entryE)+"\n")
+	for _, c := range []struct{ name, base, other string }{
+		{"list", lines(entryA, entryB), lines(entryA, entryB, entryC)},
+		{"title and list", lines(title, "", entryA, entryB), lines(title, "", entryA, entryB, entryC)},
+		{"two sections, one changed", one + lines("## Two", entryC), one + lines("## Two", entryC, entryD)},
+	} {
+		for _, empty := range []string{"", "\n", "\n  \n\t\n"} {
+			t.Run(c.name, func(t *testing.T) { sameEitherWay(t, c.base, empty, c.other, c.other) })
+		}
+	}
+}
+
+func TestMerge_BothFilesBlankStayBlank(t *testing.T) {
+	sameEitherWay(t, lines(title, "", entryA), "\n", "\n\n", "")
 }
 
 func TestMerge_CutFileAfterAWholeEntry(t *testing.T) {
