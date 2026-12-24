@@ -56,7 +56,8 @@ fork tracks upstream are in [docs/fork.md](docs/fork.md); the threat model is
 in [docs/security.md](docs/security.md).
 
 The [CHANGELOG](CHANGELOG.md) marks each change *upstream candidate* (useful to
-any `claude-memsync` user) or *fork-only* (tied to the layered `mem-*` model).
+any `claude-memsync` user), *fork-only* (tied to the layered `mem-*` model) or
+*ported from upstream*.
 None has been proposed upstream.
 
 | Change | What it adds | Kind |
@@ -180,7 +181,8 @@ each machine looks for the others' changes once an hour.
   after you log out.
 - **Sessions that are already open** don't see new notes by themselves. The `memory-notices`
   plugin tells them: `claude plugin marketplace add <clone of this repo>`, then
-  `claude plugin install memory-notices@claude-utils`. How it works:
+  `claude plugin install memory-notices@claude-utils`. Then run `/reload-plugins` in each
+  open session. How it works:
   [Telling a running session what changed](docs/claude-memsync.md#telling-a-running-session-what-changed).
 - **Don't share one sync repo** between this fork and upstream's tool.
 
@@ -270,7 +272,7 @@ own git config can no longer run a program through memsync's git calls. The
 [CHANGELOG](CHANGELOG.md#v050-ev2-2026-11-01) says how to upgrade.
 
 **Known in this release:** a merge can drop a section whose `##` heading stands twice in the same
-`MEMORY.md`, and can undo another machine's edit to a list entry. Both are fixed on
+`MEMORY.md`, and can undo an edit to a list entry. Both are fixed on
 `integ/next` and not released yet, along with a `status` that says when the secret scrub
 holds notes back. In progress: finishing a join on the new machine across all your repos in
 one step, and JSON output for `doctor`.
