@@ -220,6 +220,9 @@ commits.
     the common older version. A list that was emptied, rewritten as text,
     replaced or cut off deletes nothing. So the only entry of a list comes back
     when one PC deletes it while the other changes that list.
+  - An empty `MEMORY.md` deletes nothing when both PCs changed the file: the
+    other PC's text is kept. When only one PC changed the file and emptied it,
+    git takes the empty file without asking the merge program (a known limit).
   - Entries both PCs added at one place get the same order on either PC. When a
     PC moved entries, or there is no common base, the merging PC's order is kept.
   - Text after the list, an entry over several lines or a nested list is not

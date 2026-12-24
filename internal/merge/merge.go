@@ -107,7 +107,18 @@ func bodyEqual(a, b string) bool {
 
 // Merge performs a 3-way semantic merge of MEMORY.md content.
 // Returns the merged content and whether unresolved conflicts remain.
+//
+// A side with nothing but blank lines has deleted nothing: the other side is
+// returned as it is, and two blank sides give an empty file.
 func Merge(base, ours, theirs string) (string, bool) {
+	switch oursBlank, theirsBlank := strings.TrimSpace(ours) == "", strings.TrimSpace(theirs) == ""; {
+	case oursBlank && theirsBlank:
+		return "", false
+	case oursBlank:
+		return theirs, false
+	case theirsBlank:
+		return ours, false
+	}
 	bb := Parse(base)
 	ob := Parse(ours)
 	tb := Parse(theirs)
