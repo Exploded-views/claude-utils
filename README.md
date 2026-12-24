@@ -9,25 +9,40 @@
 [![Release](https://img.shields.io/github/v/release/Exploded-views/claude-utils?include_prereleases&sort=semver)](https://github.com/Exploded-views/claude-utils/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-`claude-memsync` keeps your Claude Code memory in sync across every machine you
-work on. It watches `~/.claude/projects/<hash>/memory/`, commits each change to
-a private git repo, and pulls what your other machines learned. A custom merge
-driver, `claude-memmerge`, merges `MEMORY.md` by section, so two machines that
-add notes to the same project end up with both sets instead of a conflict.
-It ships as two Go binaries for Linux, macOS and Windows and needs no server.
+**Claude Code learns how you work, and then forgets it the moment you change machines.**
+Its memory (what it knows about your projects, your standing rules, the mistakes it won't
+repeat) is a folder of notes that stays on the computer where they were written. Sit down at
+your laptop after a day at the desktop, or start a session on a server, and you explain it all
+again. Copying the folder falls apart as soon as both sides have changed. And in an ordinary
+git repo, everything in those notes can be read by whoever hosts it.
 
-This fork adds encryption. With `init --encrypt` every note is encrypted
-on your machine with [age](https://age-encryption.org) before git sees it, using
-hybrid post-quantum keys (ML-KEM-768 + X25519) by default, so the git host
-stores only ciphertext. It can also route each project to one of several
-private repos, and it adds a reviewed join flow for new machines and a one-pass
-bootstrap for new hosts.
+`claude-memsync` gives all your machines one memory. It runs in the background, carries each
+new note through a private git repo of your own, and brings in what your other machines
+learned. There is no server to run. With encryption turned on, notes are locked on your
+machine before git sees them, so your git host stores only ciphertext. And with several
+repos, you decide which machine gets to see which notes at all.
+
+## What you get
+
+- **One memory everywhere.** Your notes go out seconds after Claude writes them, and your other
+  machines look for news once an hour (you can shorten that). `claude-memmerge` merges
+  `MEMORY.md` by section, so two machines that add notes to the same project end up with both
+  sets instead of a conflict.
+- **Private by design.** `init --encrypt` encrypts every note with
+  [age](https://age-encryption.org), using hybrid post-quantum keys (ML-KEM-768 + X25519) by
+  default. A new machine can read nothing until you compare its fingerprint and accept it.
+  File names and sizes stay visible to the git host; [docs/security.md](docs/security.md)
+  says exactly what is protected.
+- **The right notes on the right machine.** Each project can go to one of several private
+  repos. What no rule covers isn't synced.
+- **Small and local.** Two Go binaries for Linux, macOS and Windows, and a git remote you
+  already have.
 
 This is a fork of [MarimerLLC/claude-utils](https://github.com/MarimerLLC/claude-utils)
 by Rockford Lhotka at [Marimer LLC](https://github.com/MarimerLLC). The daemon, the
 `MEMORY.md` merge driver, the distill skills and `claude-focus` are his work.
 
-[About this fork](#about-this-fork) · [Install](#install) · [Quickstart](#quickstart) · [How it works](#how-it-works) · [Status](#status) · [Docs](#documentation)
+[What you get](#what-you-get) · [About this fork](#about-this-fork) · [Install](#install) · [Quickstart](#quickstart) · [How it works](#how-it-works) · [Status](#status) · [Docs](#documentation)
 
 ## About this fork
 
@@ -60,8 +75,8 @@ None has been proposed upstream.
 | Host bootstrap | `scripts/bootstrap.sh`: repos, deploy keys, routes, init and join requests in one pass, dry run first, or as one paste prompt | Fork-only |
 | Fork CI | Race tests, per-package coverage floors that only rise, shellcheck and macOS portability lints, gitleaks, a release-layout test | Fork-only |
 
-`main` mirrors upstream's `main`. The fork's work and its release tags are on
-`integ/next`, so build from that branch.
+`main` follows upstream's `main` and carries no fork changes; it can be some commits
+behind. The fork's work and its release tags are on `integ/next`, so build from that branch.
 
 ## Install
 
@@ -109,9 +124,11 @@ go build -o ~/.local/bin/ ./cmd/claude-memsync ./cmd/claude-memmerge
 
 ## Quickstart
 
-Two machines sharing one encrypted repo. Any empty private git repo works as
-the remote. For a recovery key, `age-keygen -pq` (age 1.3 or later) makes one;
-keep the private half offline and pass the public `age1pq1...` key.
+Two machines sharing one encrypted repo. Keep your projects at the same paths on
+both: Claude names a project's memory folder after its path, so the same repo at two
+paths counts as two projects. Any empty private git repo works as the remote. For a
+recovery key, `age-keygen -pq` (age 1.3 or later) makes one; keep the private half
+offline and pass the public `age1pq1...` key.
 
 On the first machine:
 
@@ -153,7 +170,9 @@ claude-memsync join status          # compare with `recipients list` on the firs
 claude-memsync recipients accept --yes
 ```
 
-From then on both machines sync on their own. Leave out `--encrypt` for
+From then on both machines sync on their own: a change goes out after a few seconds, and
+each machine looks for the others' changes once an hour. Set `pullIntervalSec` in
+`config.json` for a shorter wait. Leave out `--encrypt` for
 upstream's plain-text behaviour; the steps then end at `install` and `start` on
 each machine.
 
@@ -212,7 +231,8 @@ rule. Details are in [docs/claude-memsync.md](docs/claude-memsync.md#several-rep
 
 ## Distill skills and claude-focus
 
-Both come from upstream unchanged.
+Both come from upstream. The skills and `claude-focus` are unchanged; the fork adds a few
+checks to the `distill` command.
 
 - **[Distilling memories](docs/distilling-memories.md).** The `/distill` and
   `/distill-apply` Claude Code skills lift transferable lessons (shell and OS
@@ -232,6 +252,12 @@ private-only check fails, the hook and the daemon have a performance budget, and
 budget archives test the release's own binaries. `v0.5.0-ev.2` adds fixes, among them: a repo's
 own git config can no longer run a program through memsync's git calls. The
 [CHANGELOG](CHANGELOG.md#v050-ev2-2026-11-01) says how to upgrade.
+
+`integ/next` is ahead of that release. Not released yet, among others: two fixes to the
+`MEMORY.md` merge (repeated headings, and an edit to one list item), and a `status` that
+says when the secret scrub holds notes back. In progress: accepting a new machine's keys
+across all your repos in one step, and JSON output for `doctor`.
+
 Each release's changes are in the [CHANGELOG](CHANGELOG.md). Open work is in
 [docs/fork.md](docs/fork.md#known-follow-ups) and the
 [issues](https://github.com/Exploded-views/claude-utils/issues).

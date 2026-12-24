@@ -427,7 +427,8 @@ A re-run whose plan differs from the `routes.json` an earlier run wrote (a new p
 
 Each completed step leaves a marker under `~/.local/state/claude-memsync-bootstrap/`, so a re-run after a failure resumes and never regenerates keys or re-inits a sync dir.
 
-Related-repo suggestions are not built yet; the script prints a placeholder and calls nothing.
+The script doesn't suggest related repos; it prints a placeholder there. `claude-memsync related
+suggest` does, once the host has some sessions of its own.
 
 ## Tests
 

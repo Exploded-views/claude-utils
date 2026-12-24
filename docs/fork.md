@@ -22,9 +22,12 @@ This repo is a fork of
 [MarimerLLC/claude-utils](https://github.com/MarimerLLC/claude-utils), under
 the same MIT licence and copyright.
 
-- `main` mirrors upstream's `main` and carries no fork changes.
+- `main` follows upstream's `main` and carries no fork changes. It can be some
+  commits behind.
 - `integ/next` holds the fork's work. Releases are tagged from it with an
   `-ev.N` suffix (`v0.3.0-ev.1`) that keeps them apart from upstream's tags.
+- Use this fork or upstream for a sync repo, not both. Upstream's `v0.3.0` and later
+  name the project folders inside the sync repo differently.
 - The Go module path stays `github.com/MarimerLLC/claude-utils`.
 - Upstream's `ci.yml` stays; the fork's own checks are in `fork-ci.yml`, whose
   jobs are skipped in upstream's repository. Files the fork changes for its
@@ -142,7 +145,8 @@ instead; see [releases.md](releases.md).
 ## Known follow-ups
 
 Open work, tracked as [GitHub issues](https://github.com/Exploded-views/claude-utils/issues).
-None of these is in a release; the rest of these docs describe what ships.
+None of these is in a release. The rest of these docs describe `integ/next`, which can be
+ahead of the last release; "Unreleased" in the [CHANGELOG](../CHANGELOG.md) lists the difference.
 
 | Issue | What |
 |---|---|
