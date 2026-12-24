@@ -212,7 +212,7 @@ func Register(ctx context.Context, p RegisterParams) (Conversion, error) {
 		}
 	}
 	formPath := filepath.Join(dir, "register-app.html")
-	body := fmt.Sprintf(formTmpl, html.EscapeString(action), html.EscapeString(string(manifest)), html.EscapeString(state))
+	body := formPage(action, manifest, state)
 	if err := os.WriteFile(formPath, []byte(body), 0o600); err != nil {
 		return Conversion{}, errors.New("cannot write the form file")
 	}
@@ -276,4 +276,9 @@ func Register(ctx context.Context, p RegisterParams) (Conversion, error) {
 		return Conversion{}, errors.New("manifest conversion: unreadable response")
 	}
 	return Conversion{ID: out.ID, Slug: out.Slug, PEM: []byte(out.PEM)}, nil
+}
+
+// formPage is the page that posts the manifest. Each value is escaped for its attribute.
+func formPage(action string, manifest []byte, state string) string {
+	return fmt.Sprintf(formTmpl, html.EscapeString(action), html.EscapeString(string(manifest)), html.EscapeString(state))
 }
