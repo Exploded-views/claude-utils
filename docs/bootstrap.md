@@ -1,6 +1,6 @@
 # Host bootstrap
 
-`scripts/bootstrap.sh` sets up claude-memsync on a new host in one pass. It is meant to be read before it runs, and `--dry-run` prints every step without doing it.
+`scripts/bootstrap.sh` sets up claude-memsync on a new host in one pass. It is meant to be read before it runs, and `--dry-run` prints every step without doing it. Its plan also says what would happen to each repo, see [Steps](#steps).
 
 ## Exit codes
 
@@ -9,7 +9,7 @@
 | 0 | ok |
 | 1 | runtime error: a missing prerequisite tool, a refused file or state (a token or key file with the wrong mode, an existing key or sync dir that is not ours, a repo that is not private, a binary whose version does not match), or a failed step |
 | 2 | usage: an unknown argument; a required flag left out (`--host`, `--role`, `--org`, `--recovery-recipient`, one token source, and `--sha` when the script is not run from a git checkout); a malformed value (a bad host label, org, app name, app id, `--sha`, or a recovery key that is not a post-quantum `age1pq1...` key; an unbalanced quote in a command; a relative path where an absolute one is needed; a `--workspace` that is not a directory or is itself a git checkout, or a `--prebuilt-dir` that is not a directory (all checked before the pause); an unknown role); or flags that conflict (`--org` also a keep-out owner, two token sources, `--delete-org-token-file` without `--org-token-file`, `--check-app` equal to `--org-app`, `--project` with `--skip-project`, `--project` or `--skip-project` with `--role homelab`). All of these are found before anything is read, paused on or changed, so they are exit 2 even when the check key is missing or the token file has the wrong mode. An unknown `--project` / `--skip-project` *name* is a runtime error (exit 1): the known names are only found by looking at the checkouts |
-| 3 | paused: it needs a human, then run the same command again (today: the `--check-key-file` does not exist yet; the output says exactly what to do) |
+| 3 | paused: it needs a human, then run the same command again (today: the `--check-key-file` does not exist yet; the output says exactly what to do). A `--dry-run` does not pause there: its plan names the missing file |
 
 ## Prerequisites
 
@@ -411,7 +411,14 @@ Unknown roles are refused. No `mem-client-*` or `mem-orch-*` repo can be created
 1a. Org token: one of `--org-token-file`, `--org-token-cmd` (shell-style quotes, no shell) or `--org-app <name>` is required. `--org-app` (with `--org-app-id`/`--org-app-key-cmd`, or an existing `apps.json` entry) runs `claude-memsync app-token --app <name>` (the GitHub App entry in `apps.json`) for every org call, and hands `init` and `doctor` that same command as `--token-cmd`; the binary is the one built in step 2, so the token's org reach is checked right after the build, before any repo or key is created. Every org operation (gh repo create, gh api, deploy-key add, init, doctor) uses it; for gh it is set as `GH_TOKEN` on that one command only. The ambient gh login is not used for the org.
 1a2. `--host` is the host's label: 1-32 characters of `a-z`, `0-9` and `-`, starting with a letter or digit (checked before anything is created). Every `init` gets `--host-label <label>`, so the first host of a new repo has `# host:<label>` on its recipient line, and the owner's recovery key goes in with `--recovery-recipient` (marked `# recovery` and saved as `recoveryRecipients`, the only recipient `join accept` lets go unlabelled). `--org` equal to a keep-out owner is refused. The script refuses to run under `bash -x` / `SHELLOPTS=xtrace`, which would print the org token. `--org-token-cmd` is split with the same shell-style quoting as claude-memsync (double and single quotes group, nothing is expanded).
 1b. Org scope (checked separately for the ambient gh login and for the org token; for `--org-app` the token's reach is the owners of `installation/repositories`): if the gh login can see orgs outside the allow list (the `--org` org alone, with no built-in extras; `--allow-org` adds more), a loud WARNING names them, calls out keep-out owners, and repeats in the plan and the summary. It proceeds, and only ever touches repos in `--org`.
-2. Plan: lists the repos to create, keys to add and routes. You type `yes`, or pass `--yes`.
+2. Plan: lists the repos to create, keys to add and routes. You type `yes`, or pass `--yes`. With `--dry-run` the script asks GitHub about each repo, with read calls only, and the plan says one of:
+   - `would create`: the repo is not there.
+   - `would set up`: it is there and empty.
+   - `would join`: it holds a recipient list and notes; a member host has to accept the new host.
+   - `already set up on this host`: an earlier run did it.
+   - `likely to fail`: another host set it up but has pushed no notes yet. Let that host sync a note first, or leave the repo out with `--skip-project`.
+   - `will fail`: it holds files but no `.age-recipients`, so it is not an encrypted memory repo.
+   - `not checked`, with the reason: for example with `--org-app` before the first build, or when the token may not read the repo's files.
 3. Clone the pinned commit (from `--repo-url`, default `https://github.com/Exploded-views/claude-utils`) to `~/.local/src/claude-utils-<sha>`, verify `HEAD`, build `claude-memsync` and `claude-memmerge` into `~/.local/lib/claude-memsync/<sha>/`, symlink into `~/.local/bin`. With `--prebuilt-dir`: install the given binaries instead (see Usage); no clone, no build.
 4. (Per repo, in parallel, see `--jobs`.) Create missing repos with `gh repo create --private`, then require `private: true` and `visibility: private` from the API. Non `mem-*` names are refused.
 5. Deploy keys: `~/.ssh/<repo>_ed25519` (no passphrase, 0600), a `Host gh-<repo>` alias on ssh.github.com:443, GitHub's host key only if its fingerprint is `SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`, `gh repo deploy-key add ... -w -t <host>`, then `git ls-remote`. If the org has deploy keys disabled the script says how to enable them and stops.

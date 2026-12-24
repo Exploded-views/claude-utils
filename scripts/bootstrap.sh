@@ -710,11 +710,14 @@ else:
 
 # check_key_pause: the per-host check key has to be minted by a human in the
 # GitHub UI. When the file is not there, say exactly how and exit 3 (paused,
-# needs a human) before anything is changed; the same command resumes.
+# needs a human) before anything is changed; the same command resumes. A dry run
+# goes on without the file: it shows the plan, which says where the real run pauses.
+CHECK_KEY_MISSING=0
 check_key_pause() {
   local f="$CHECK_KEY_FILE"
   case "$f" in /*) ;; *) udie "--check-key-file must be an absolute path" ;; esac
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then   # fs-ok: pauses when the check key is not there; a stat error pauses too (the stricter way), the key checks follow
+    if [ "$DRY_RUN" -eq 1 ]; then CHECK_KEY_MISSING=1; return 0; fi
     {
       printf 'PAUSED: the check key %s does not exist yet. Nothing has been changed.\n' "$f"
       printf 'A human has to create it:\n'
@@ -1318,7 +1321,7 @@ check_key_file() { guard check_key_ok "$CHECK_KEY_FILE"; }
 preflight() {
   step "a. Preflight"
   gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
-  [ -z "$CHECK_APP" ] || check_key_file
+  [ -z "$CHECK_APP" ] || [ "$CHECK_KEY_MISSING" -eq 1 ] || check_key_file
   admin_entry_add
   check_org_scope
   command -v claude >/dev/null || warn "claude not found on PATH; the plugin step will be skipped"
@@ -1480,12 +1483,61 @@ $ws" seen="" checkouts
   say "  related suggestions: not built yet"
 }
 
+# repo_outlook <index> <org token>: what the real run would do with this repo, as
+# far as reading GitHub tells. Dry run only, and only GET calls. A question that
+# is not answered is said to be open, never taken for "not there".
+repo_outlook() {
+  { set +x; } 2>/dev/null
+  local name="${R_NAMES[$1]}" out
+  if done_p "init.${R_KEYS[$1]}"; then printf 'already set up on this host'; return 0; fi
+  if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name" 2>&1)"; then
+    if printf '%s' "$out" | grep -qiE 'not found|404'; then printf 'would create'; else printf 'not checked: GitHub did not say whether it exists'; fi
+    return 0
+  fi
+  if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name/contents" 2>&1)"; then
+    if printf '%s' "$out" | grep -qi 'repository is empty'; then printf 'would set up: it exists and is empty'; else printf 'not checked: it exists, but its files cannot be read'; fi
+    return 0
+  fi
+  printf '%s' "$out" | python3 -I -c '
+import json, sys
+try:
+    names = {e["name"] for e in json.load(sys.stdin)}
+except Exception:
+    print("not checked: it exists, but its file list cannot be understood", end="")
+    sys.exit(0)
+if ".age-recipients" not in names:
+    print("will fail: it holds files but no .age-recipients", end="")
+elif names <= {".age-recipients", ".gitattributes", ".gitignore"}:
+    print("likely to fail: another host set it up but has pushed no notes yet", end="")
+else:
+    print("would join: a member host has to accept", end="")'
+}
+
+# plan_outlooks: R_OUTLOOK for every repo. The token is read once and held in a
+# variable: a dry run writes nothing, and a token command may ask a human.
+R_OUTLOOK=()
+plan_outlooks() {
+  { set +x; } 2>/dev/null
+  local i t="" why=""
+  if [ -n "$ORG_APP" ] && [ ! -x "$BIN/claude-memsync" ]; then   # fs-ok: positive test: false leaves the repos unchecked, and says so
+    why="not checked: the org token comes from the app, after the build"
+  elif ! t="$(org_token)" || [ -z "$t" ]; then
+    why="not checked: cannot read the org token"
+  fi
+  for i in "${!R_KEYS[@]}"; do
+    if [ -n "$why" ]; then R_OUTLOOK+=("$why"); else R_OUTLOOK+=("$(repo_outlook "$i" "$t")"); fi
+  done
+  t=""
+}
+
 confirm_plan() {
+  [ "$DRY_RUN" -eq 0 ] || plan_outlooks
   step "Plan"
   org_banner
   local i
+  [ "$CHECK_KEY_MISSING" -eq 0 ] || say "  the check key $CHECK_KEY_FILE does not exist yet: the real run pauses there (exit 3), before it changes anything, and says how to create it"
   say "  repos (private, in $ORG):"
-  for i in "${!R_KEYS[@]}"; do say "    ${R_NAMES[$i]}  (key ${R_KEYS[$i]}, kind ${R_KINDS[$i]}; created if missing)"; done
+  for i in "${!R_KEYS[@]}"; do say "    ${R_NAMES[$i]}  (key ${R_KEYS[$i]}, kind ${R_KINDS[$i]}; ${R_OUTLOOK[$i]:-created if missing})"; done
   say "  deploy keys (one per repo, titled '$HOST'):"
   for i in "${!R_KEYS[@]}"; do say "    ~/.ssh/${R_NAMES[$i]}_ed25519"; done
   say "  routes: home folder -> $HOME_KEY (exact pin); default deny"
