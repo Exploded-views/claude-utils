@@ -239,9 +239,10 @@ commits.
     merged this way: it is merged as text and can conflict. So is a list under a
     title or text in which two different lines carry the same first link: both
     in one version (the common older one too), or a new one from each PC. With
-    nothing above the list, such lines are combined and only one of them is
-    kept; with an entry that both PCs edited, that of the PC that merges. Nested
-    items are combined there with nothing counted as deleted.
+    nothing above the list and a list in both versions, such lines are combined
+    and only one of them is kept; with an entry that both PCs edited, that of
+    the PC that merges. Nested items are combined there with nothing counted as
+    deleted.
 - Two PCs editing the same lines of the same committed file is rare in practice
   (each memory file has a unique filename per topic). When it happens the pull
   never leaves conflict markers in your files; see

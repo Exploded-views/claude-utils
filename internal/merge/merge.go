@@ -494,7 +494,8 @@ func splitList(body string) (head, list string) {
 // it must not choose between two texts, so the body is merged as text instead
 // where a version has two such lines that differ, where ours and theirs each
 // have one that the other lacks and base did not have, or, with no base, where
-// the two have two between them.
+// the two have two between them. With nothing above the list, such lines count
+// as one entry only when ours and theirs both have a list.
 func listsMergeable(headed, noBase bool, base, ours, theirs string) bool {
 	if ours == "" && theirs == "" {
 		return false
@@ -514,7 +515,9 @@ func listsMergeable(headed, noBase bool, base, ours, theirs string) bool {
 		return false
 	}
 	if !headed {
-		return true
+		// The union of two lines with one link is the released rule for two
+		// lists only.
+		return ours != "" && theirs != "" || !twoLinesOneKey(ours+"\n"+theirs)
 	}
 	if noBase {
 		// Two texts for one entry, one on each side, can't be told apart here.
