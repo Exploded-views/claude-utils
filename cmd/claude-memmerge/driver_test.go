@@ -2,10 +2,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/MarimerLLC/claude-utils/internal/testenv"
 )
 
 // runMainEnv makes the test binary run as claude-memmerge itself.
@@ -16,7 +19,14 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	cleanup, err := testenv.IsolateGitMain()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL git isolation:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
 }
 
 func TestDriverTitleAndListBothAdd(t *testing.T) {

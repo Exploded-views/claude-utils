@@ -302,6 +302,7 @@ func TestCandidatesBoundedWhenDirKeepsChanging(t *testing.T) {
 	var mu sync.Mutex
 	walks, bumps := 0, 0
 	bumping := true
+	start := time.Now()
 	inner := readDir
 	readDir = func(dir string, n int) ([]os.DirEntry, error) {
 		es, err := inner(dir, n)
@@ -311,6 +312,12 @@ func TestCandidatesBoundedWhenDirKeepsChanging(t *testing.T) {
 		if dir == m.big && bumping && bumps < 200 {
 			bumps++
 			_ = os.WriteFile(filepath.Join(m.big, fmt.Sprintf("bump%03d", bumps)), nil, 0600)
+			// Two changes in one tick of the file system's clock leave one
+			// mtime, and on most disks one size too, so set it apart.
+			at := start.Add(time.Duration(bumps) * time.Second)
+			if err := os.Chtimes(m.big, at, at); err != nil {
+				t.Error(err)
+			}
 		}
 		return es, err
 	}
