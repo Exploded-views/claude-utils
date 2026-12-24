@@ -6,7 +6,7 @@ candidate** (useful on its own; not proposed upstream yet), or **ported from
 upstream** (a fix upstream made first). Versions before the
 fork are upstream's own releases.
 
-## Unreleased
+## v0.5.0-ev.3 (2026-12-24)
 
 - **A `MEMORY.md` with a repeated heading keeps every section**: when one file held the same `##` heading twice, a merge kept only the last one, even with nothing changed on the other side. Repeated headings are now matched to the copy they came from and all of them are kept. *Ported from upstream.*
 - **An edit to one list item no longer undoes an edit to another**: in a section that is a list, the merge kept one side's line for every item both sides had, so an edit made only on the other side was undone. The other side's edit now wins where this side changed nothing. *Ported from upstream.*
