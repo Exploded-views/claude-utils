@@ -230,7 +230,7 @@ commits.
     sync folder. `git -C ~/.claudesync log --oneline -- <file>` lists the
     versions and `git -C ~/.claudesync show <version>:<file>` prints one. In an
     encrypted repo the stored versions are ciphertext: add `--textconv` to
-    `show` (not tried).
+    `show`.
   - Under a title or text, an entry that both PCs edited differently stops the
     sync, as before, so that no text is lost.
   - Entries both PCs added at one place get the same order on either PC. When a
