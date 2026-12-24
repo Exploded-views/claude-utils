@@ -128,6 +128,14 @@ func foreignHeldPath(syncDir string) string {
 	return filepath.Join(syncDir, ".state", "foreign-held")
 }
 
+// markForeignHeld writes that marker.
+func markForeignHeld(syncDir string, a foreign.Active) {
+	p := foreignHeldPath(syncDir)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err == nil {
+		_ = os.WriteFile(p, []byte(time.Now().UTC().Format(time.RFC3339)+" foreign writer seen: restart after cleanup ("+a.String()+")\n"), 0o600)
+	}
+}
+
 // recheckForeign asks again, for every repo, whether a foreign writer is
 // active. The first sighting pauses the repo, logged once, and the pause is
 // sticky: it lasts until the daemon restarts, because the copies the writer
@@ -158,10 +166,7 @@ func (s *routedSet) recheckForeign() {
 		case len(r.Active) > 0:
 			s.fheld[name] = true
 			logf("[%s] foreign writer seen: restart after cleanup (%s); nothing is mirrored, committed or pushed for this repo until the daemon restarts", name, r.Active[0])
-			p := foreignHeldPath(s.Cfgs[name].SyncDir)
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err == nil {
-				_ = os.WriteFile(p, []byte(time.Now().UTC().Format(time.RFC3339)+" foreign writer seen: restart after cleanup ("+r.Active[0].String()+")\n"), 0o600)
-			}
+			markForeignHeld(s.Cfgs[name].SyncDir, r.Active[0])
 		case len(r.Unchecked) > 0:
 			logf("[%s] %s could not be checked; keeping the repo running", name, r.Unchecked[0])
 		}

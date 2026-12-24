@@ -161,7 +161,9 @@ failure here. Notes the [scrub](#secret-scrub-and-denylist) holds back are not.
 It runs the checks of a service start and takes the same lock. A repo the
 service (or another sync) holds fails at once: the service syncs it by itself,
 and is neither stopped nor started. A repo that fails the private-only check is
-not retried. The first Ctrl-C (or SIGTERM) lets the repo being synced finish and
+not retried. A repo paused because of a [foreign writer](#foreignwriters) stays
+paused when the writer stops, as with the service: clean up the copies it left,
+then run the command one time with `--ignore-foreign-writers`. The first Ctrl-C (or SIGTERM) lets the repo being synced finish and
 skips the rest; a second one stops at once.
 
 | Exit | Meaning |

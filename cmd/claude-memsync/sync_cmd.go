@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/MarimerLLC/claude-utils/internal/config"
+	"github.com/MarimerLLC/claude-utils/internal/foreign"
 	"github.com/MarimerLLC/claude-utils/internal/lock"
 	"github.com/MarimerLLC/claude-utils/internal/proc"
 	"github.com/MarimerLLC/claude-utils/internal/route"
@@ -24,6 +25,7 @@ const singleRepoName = "memory"
 var (
 	errSyncLocked  = errors.New("the claude-memsync service or another sync has this repo and syncs it by itself")
 	errSyncForeign = errors.New("a foreign writer is active: nothing is mirrored, committed or pushed for this repo until it is cleaned up")
+	errSyncPaused  = errors.New("paused since a foreign writer was seen: clean up the copies it left, then run `claude-memsync sync --once --ignore-foreign-writers` one time")
 )
 
 // syncPlan is what `sync --once` acts on.
@@ -174,11 +176,32 @@ func (p *syncPlan) run(opts guardOpts) int {
 	return code
 }
 
+// writers is the foreign writers that bear on a repo.
+func (p *syncPlan) writers(name string) []foreign.Writer {
+	if p.set == nil {
+		return p.cfgs[name].ForeignWriters
+	}
+	return p.set.writersFor(name)
+}
+
 // start is the checks of a service start, for the repos whose lock is held and
 // no others. A repo that may not sync goes into failed; every other one gets a
 // loop. guard, for a routed host, is the set of the held repos.
 func (p *syncPlan) start(opts guardOpts, held map[string]config.Config, failed map[string]error) (guard *routedSet, loops map[string]*syncpkg.Loop) {
 	loops = map[string]*syncpkg.Loop{}
+	// A pause outlasts the writer, and a run of a timer is not the cleanup that
+	// ends it: only the flag, a person's word, or a service restart is.
+	if !opts.IgnoreForeign {
+		for name, cfg := range held {
+			if fileExists(foreignHeldPath(cfg.SyncDir)) {
+				failed[name] = errSyncPaused
+				delete(held, name)
+			}
+		}
+		if len(held) == 0 {
+			return nil, loops
+		}
+	}
 	if p.set != nil {
 		p.set.Router.Writable()
 	}
@@ -191,8 +214,11 @@ func (p *syncPlan) start(opts guardOpts, held map[string]config.Config, failed m
 		return false
 	}
 	if err := startGuardFor(p.configPath, p.routes, p.set != nil, opts, isHeld); err != nil {
-		for name := range held {
+		for name, cfg := range held {
 			failed[name] = err
+			if active := foreign.Check(p.writers(name), foreignEnv()); len(active) > 0 {
+				markForeignHeld(cfg.SyncDir, active[0])
+			}
 		}
 		return nil, loops
 	}
@@ -219,6 +245,11 @@ func (p *syncPlan) start(opts guardOpts, held map[string]config.Config, failed m
 		loops[name] = loop
 	}
 	if p.set == nil {
+		for name, cfg := range held {
+			if len(foreign.Check(p.writers(name), foreignEnv())) == 0 {
+				_ = os.Remove(foreignHeldPath(cfg.SyncDir)) // only there with the flag
+			}
+		}
 		return nil, loops
 	}
 
