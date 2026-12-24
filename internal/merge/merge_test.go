@@ -2,6 +2,8 @@ package merge
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -956,4 +958,262 @@ func TestMerge_CutFileInTheFirstOfTwoSections(t *testing.T) {
 	// is there whole.
 	want = cut + "\n" + lines("## Two", entryD, entryE)
 	eachOrder(t, one+two, cut, one+lines("## Two", entryD, entryE), want, want)
+}
+
+// Under a title or text, two new texts for one entry, one on each side, are
+// merged as text: both stay, inside a conflict.
+func TestMerge_TwoNewTextsForOneEntryUnderTitleStop(t *testing.T) {
+	head := func(e ...string) string { return lines(append([]string{title, ""}, e...)...) }
+	tools := func(e ...string) string {
+		return lines(append([]string{title, "", "## Tools", "", "Use these.", ""}, e...)...)
+	}
+	mine, yours := "- [Alpha](alpha.md) — mine", "- [Alpha](alpha.md) — yours"
+	forX, forY := "- see [Romeo](r.md) for X", "- see [Romeo](r.md) for Y"
+	bracket1, bracket2 := "- [X](a_(b)_1.md) x", "- [Y](a_(b)_2.md) y"
+	one, two, three := "- [One [x](x.md)](one.md) 1", "- [Two [z](z.md)](two.md) 2", "- [Three [z](z.md)](three.md) 3"
+	for _, c := range []struct{ name, base, a, b, newA, newB string }{
+		{"both edit one entry", head(entryA, entryB), head(mine, entryB), head(yours, entryB), mine, yours},
+		{"two notes with one link", head(entryA), head(entryA, forX), head(entryA, forY), forX, forY},
+		{"title only before", lines(title), head(mine), head(yours), mine, yours},
+		{"brackets in the target", head(entryA), head(entryA, bracket1), head(entryA, bracket2), bracket1, bracket2},
+		{"a link in the title", head(one), head(one, two), head(one, three), two, three},
+		{"under a heading with text", tools(entryA), tools(mine), tools(yours), mine, yours},
+	} {
+		for _, o := range [][2]string{{c.a, c.b}, {c.b, c.a}} {
+			got, conflict := Merge(c.base, o[0], o[1])
+			if !conflict || !strings.Contains(got, c.newA+"\n") || !strings.Contains(got, c.newB+"\n") {
+				t.Errorf("%s: want a conflict with both lines, got (%v) %q", c.name, conflict, got)
+			}
+		}
+	}
+}
+
+// An entry that only one side edited is no reason to merge as text, though the
+// other side changed the line next to it.
+func TestMerge_OneSideEditsStillMergeByEntry(t *testing.T) {
+	bravo2 := "- [Bravo](bravo.md) — second, edited"
+	sameEitherWay(t,
+		lines(title, "", entryA, entryB),
+		lines(title, "", entryA2, entryB),
+		lines(title, "", entryA, bravo2),
+		lines(title, "", entryA2, bravo2))
+}
+
+// An entry never lands on its heading's line, when a side's last section ends
+// without a line end.
+func TestMerge_EntryNeverJoinsItsHeading(t *testing.T) {
+	// The list was emptied and the line end went with it.
+	base := lines(title, "", "## S", entryA, entryB)
+	cut := lines(title, "") + "## S"
+	want := lines(title, "", "## S", entryA, entryB, entryC)
+	eachOrder(t, base, cut, base+lines(entryC), want, want)
+	// An empty last section, and a first entry added.
+	base = lines(title, "", "## S")
+	want = lines(title, "", "## S", entryA)
+	eachOrder(t, base, cut, base+lines(entryA), want, want)
+}
+
+// The side whose head is blank still counts: a head on either side keeps the
+// line that shares a link with an entry.
+func TestMerge_SecondLineForALinkStaysWhenOneSideRemovedTheTitle(t *testing.T) {
+	see := "- see [Alpha](alpha.md)"
+	base := lines(title, "", entryA, entryB)
+	for _, o := range [][2]string{
+		{lines(entryA, entryB, entryC), lines(title, "", entryA, see, entryB)},
+		{lines(title, "", entryA, see, entryB), lines(entryA, entryB, entryC)},
+	} {
+		got, _ := Merge(base, o[0], o[1])
+		for _, want := range []string{see, entryC} {
+			if !strings.Contains(got, want+"\n") {
+				t.Errorf("lost %q: %q", want, got)
+			}
+		}
+	}
+}
+
+func TestMerge_SecondLineForALinkOnOneSideStays(t *testing.T) {
+	see := "- see [Alpha](alpha.md)"
+	base := lines(title, "", entryA, entryB, entryC)
+	want := lines(title, "", entryD, entryA, entryB, entryC, see)
+	eachOrder(t, base,
+		lines(title, "", entryD, entryA, entryB, entryC),
+		lines(title, "", entryA, entryB, entryC, see),
+		want, want)
+}
+
+// Every line of base counts as old, not only the first for a link.
+func TestMerge_DeletedSecondLineForALinkStaysDeleted(t *testing.T) {
+	see := "- see [Alpha](alpha.md)"
+	sameEitherWay(t,
+		lines(entryA, see, entryB),
+		lines(entryB),
+		lines(entryA, see, entryB, entryC),
+		lines(entryB, entryC))
+}
+
+func TestMerge_NoBlankLinesWhenTheTitleWentAway(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA),
+		lines(entryA, entryB),
+		lines(title, "", entryA, entryC),
+		lines(entryA, entryB, entryC))
+}
+
+// The longer of two gaps under a title is the one with more in it, not the one
+// that sorts last.
+func TestMerge_LongerGapByLength(t *testing.T) {
+	long := lines(title, "", "", "", "", entryA)
+	sameEitherWay(t,
+		lines(title, entryA),
+		long+lines(entryB),
+		lines(title, "  ", entryA, entryC),
+		long+lines(entryB, entryC))
+}
+
+// Many small made-up files, a fixed seed: whatever either side wrote anew is in
+// the result on a line of its own, or the merge reports a conflict. The one
+// exception is the released rule for a list with nothing above it: of two new
+// texts for one key, one of them is there.
+func TestMerge_RandomKeepsEveryNewLine(t *testing.T) {
+	const rounds = 1500
+	rng := rand.New(rand.NewPCG(20, 26))
+	serial := 0
+	keys := []string{"a", "b", "c", "d", "e"}
+	entry := func(key string) string {
+		serial++
+		if key == "" {
+			return fmt.Sprintf("- plain note %d", serial)
+		}
+		return fmt.Sprintf("- [%s](%s.md) v%d", strings.ToUpper(key), key, serial)
+	}
+	newEntry := func() string {
+		if rng.IntN(8) == 0 {
+			return entry("")
+		}
+		return entry(keys[rng.IntN(len(keys))])
+	}
+	type file struct {
+		title, text      string
+		section, finalNL bool
+		entries          []string
+	}
+	render := func(f file) string {
+		var l []string
+		if f.title != "" {
+			l = append(l, f.title, "")
+		}
+		if f.section {
+			l = append(l, "## S")
+		}
+		if f.text != "" {
+			l = append(l, f.text, "")
+		}
+		s := strings.Join(append(l, f.entries...), "\n")
+		if f.finalNL && s != "" {
+			s += "\n"
+		}
+		return s
+	}
+	// headed reports whether there is something above the list, in its block.
+	headed := func(f file) bool { return f.text != "" || (f.title != "" && !f.section) }
+	change := func(f file) file {
+		out := f
+		out.finalNL = rng.IntN(5) != 0
+		out.entries = nil
+		if rng.IntN(10) != 0 { // else the list is emptied
+			for _, e := range f.entries {
+				switch r := rng.IntN(20); {
+				case r < 3:
+				case r < 8:
+					edited := newEntry()
+					if k := listKey(e); strings.HasSuffix(k, ".md") {
+						edited = entry(strings.TrimSuffix(k, ".md"))
+					}
+					out.entries = append(out.entries, edited)
+				default:
+					out.entries = append(out.entries, e)
+				}
+			}
+		}
+		for range rng.IntN(3) {
+			out.entries = slices.Insert(out.entries, rng.IntN(len(out.entries)+1), newEntry())
+		}
+		if out.title != "" && rng.IntN(8) == 0 {
+			serial++
+			out.title = fmt.Sprintf("# Title %d", serial)
+			if rng.IntN(4) == 0 {
+				out.title = ""
+			}
+		}
+		return out
+	}
+	lineSet := func(s string) map[string]bool {
+		m := map[string]bool{}
+		for _, l := range strings.Split(s, "\n") {
+			if l = strings.TrimRight(l, " \r"); l != "" {
+				m[l] = true
+			}
+		}
+		return m
+	}
+
+	stopped, excepted, failed := 0, 0, 0
+	for round := range rounds {
+		base := file{section: rng.IntN(2) == 0, finalNL: rng.IntN(5) != 0}
+		if rng.IntN(2) == 0 {
+			base.title = "# T"
+		}
+		if rng.IntN(4) == 0 {
+			base.text = "Text."
+		}
+		for _, i := range rng.Perm(len(keys))[:rng.IntN(5)] {
+			base.entries = append(base.entries, entry(keys[i]))
+		}
+		if len(base.entries) > 0 && rng.IntN(5) == 0 { // a second line for one key
+			base.entries = append(base.entries, entry(strings.TrimSuffix(listKey(base.entries[0]), ".md")))
+		}
+		a, b := change(base), change(base)
+		old := lineSet(render(base))
+		var written []string // lines a or b wrote anew, in order
+		for _, v := range []file{a, b} {
+			for _, l := range strings.Split(render(v), "\n") {
+				if l != "" && !old[l] && !slices.Contains(written, l) {
+					written = append(written, l)
+				}
+			}
+		}
+		stop, used := false, false
+		for _, o := range [][2]file{{a, b}, {b, a}} {
+			got, conflict := Merge(render(base), render(o[0]), render(o[1]))
+			if conflict {
+				stop = true
+				continue
+			}
+			have := lineSet(got)
+			for _, l := range written {
+				if have[l] {
+					continue
+				}
+				if !headed(a) && !headed(b) && strings.HasPrefix(l, "- [") &&
+					slices.ContainsFunc(written, func(w string) bool { return w != l && listKey(w) == listKey(l) && have[w] }) {
+					used = true
+					continue
+				}
+				if failed++; failed <= 3 {
+					t.Errorf("round %d: %q is gone without a conflict\nbase %q\nours %q\ntheirs %q\ngot %q",
+						round, l, render(base), render(o[0]), render(o[1]), got)
+				}
+			}
+		}
+		if stop {
+			stopped++
+		}
+		if used {
+			excepted++
+		}
+	}
+	if failed > 0 {
+		t.Errorf("%d lines gone without a conflict", failed)
+	}
+	t.Logf("%d rounds, %d stopped, %d used the exception", rounds, stopped, excepted)
 }
