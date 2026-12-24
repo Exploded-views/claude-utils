@@ -212,6 +212,10 @@ func Merge(base, ours, theirs string) (string, bool) {
 		}
 		out.WriteString(result.Heading)
 		if body != "" {
+			// A heading from a file that ended on it has no line end of its own.
+			if result.Heading != "" && !strings.HasSuffix(result.Heading, "\n") {
+				out.WriteString("\n")
+			}
 			out.WriteString(body)
 			out.WriteString("\n")
 		}
@@ -439,15 +443,21 @@ func mergeBodies(base, ours, theirs string) (string, bool) {
 			return whole, true
 		}
 		// The blank lines between head and list come from a side that has a
-		// list, and the longer of the two, whichever side it is.
+		// list: the longer of the two, and of two equally long the one that
+		// sorts last, whichever side it is. With no head there are none.
 		gap := ""
 		if oursList != "" {
 			gap = trailingSpace(oursHead)
 		}
 		if theirsList != "" {
-			gap = max(gap, trailingSpace(theirsHead))
+			if g := trailingSpace(theirsHead); len(g) > len(gap) || len(g) == len(gap) && g > gap {
+				gap = g
+			}
 		}
-		if head != "" && gap == "" {
+		switch {
+		case head == "":
+			gap = ""
+		case gap == "":
 			gap = "\n"
 		}
 		return head + gap + mergeList(baseList, oursList, theirsList, true, !noBase), false
@@ -480,10 +490,11 @@ func splitList(body string) (head, list string) {
 // be empty or hold one entry per line, all indented alike: an entry over
 // several lines, a nested list or text after the list is never guessed at.
 //
-// mergeList takes two lines with one link for one entry. Where ours or theirs
-// has two such lines that differ (with no base: where the two have them
-// between them), a body with a head is merged as text instead, so that neither
-// line is lost.
+// mergeList takes two lines with one link for one entry. In a body with a head
+// it must not choose between two texts, so the body is merged as text instead
+// where a version has two such lines that differ, where ours and theirs each
+// have one that the other lacks and base did not have, or, with no base, where
+// the two have two between them.
 func listsMergeable(headed, noBase bool, base, ours, theirs string) bool {
 	if ours == "" && theirs == "" {
 		return false
@@ -509,7 +520,32 @@ func listsMergeable(headed, noBase bool, base, ours, theirs string) bool {
 		// Two texts for one entry, one on each side, can't be told apart here.
 		return !twoLinesOneKey(ours + "\n" + theirs)
 	}
-	return !twoLinesOneKey(ours) && !twoLinesOneKey(theirs)
+	// With two old lines for one key, neither says which of them a side edited.
+	return !twoLinesOneKey(base) && !twoLinesOneKey(ours) && !twoLinesOneKey(theirs) &&
+		!twoNewTexts(base, ours, theirs)
+}
+
+// twoNewTexts reports whether ours and theirs each wrote a line for one key
+// anew, and not the same line. It takes each side to have one line per key.
+func twoNewTexts(base, ours, theirs string) bool {
+	old := map[string]bool{}
+	for _, l := range strings.Split(base, "\n") {
+		old[strings.TrimSpace(l)] = true
+	}
+	written := map[string]string{} // by key, the lines ours has and base had not
+	for _, l := range strings.Split(ours, "\n") {
+		if t := strings.TrimSpace(l); !old[t] {
+			written[listKey(t)] = t
+		}
+	}
+	for _, l := range strings.Split(theirs, "\n") {
+		if t := strings.TrimSpace(l); !old[t] {
+			if other, ok := written[listKey(t)]; ok && other != t {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func twoLinesOneKey(list string) bool {
@@ -580,9 +616,10 @@ func listKey(line string) string {
 // theirs' edit is taken, so an updated description from the other PC isn't
 // reverted just because this PC touched a different item in the section.
 //
-// With drop, an entry that base had and one side no longer has is left out,
-// unless the other side edited it: every line it still has for that entry was
-// in base. An edited entry stays. An empty base drops nothing.
+// With drop, deletions count line by line: where one side has no line at all for
+// an entry, each line of the other side for it that was in base goes, and each
+// line that side wrote anew stays. So an edited entry stays. An empty base drops
+// nothing.
 //
 // A side deletes only while it still holds at least one entry that base had,
 // edited or not. A list that was emptied, rewritten as text, replaced or cut
