@@ -271,9 +271,9 @@ work.)
 
 **Many checkouts.** A host with dozens of own checkouts gets one project repo
 each, which is slow one at a time. Choose which: `--project <name>` (repeatable)
-keeps only the named checkouts, `--skip-project <name>` leaves some out (not
-both; a name is the repo name shown in the plan, and an unknown one is an
-error that lists the known ones). `--jobs <N>` (1 to 8, default 4) runs the
+keeps only the named checkouts, `--skip-project <name>` leaves some out (with
+both, the named ones less the skipped ones; a name is the repo name shown in the
+plan, and an unknown one is an error that lists the known ones). `--jobs <N>` (1 to 8, default 4) runs the
 per-repo steps (create, deploy key, test, init) N at a time; the output stays in
 plan order and a failed repo is reported after the others finish, with exit 1.
 See [bootstrap.md](bootstrap.md).
