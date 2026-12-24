@@ -727,6 +727,7 @@ check_key_pause() {
       printf '  4. chmod 600 %s\n' "$f"
       printf '  5. Delete the download from wherever the browser put it.\n'
       printf '  6. Rerun the same command.\n'
+      [ "$DELETE_TOKEN_FILE" -eq 0 ] || printf 'The org token file %s is still there: the next real run deletes it. If there will be none, delete it yourself.\n' "$ORG_TOKEN_FILE"
     } >&2
     exit 3
   fi
