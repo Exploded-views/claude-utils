@@ -1431,10 +1431,25 @@ pjrun --project nosuch --project beta
 check "an unknown --project name is an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha.*beta\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --skip-project nosuch
 check "an unknown --skip-project name is an error too" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\"" _ "$OUT"
-pjrun --project alpha --skip-project beta
-check "--project with --skip-project is a usage error (exit 2)" bash -c "[ $RC -eq 2 ] && printf '%s\n' \"\$1\" | grep -q 'mutually exclusive' && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
+selected() { # selected skipped: what the plan says was chosen, to the end of the line
+  [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "  selected projects: $1" && printf '%s\n' "$OUT" | grep -qx "  skipped by choice: $2"
+}
+pjrun --dry-run --project alpha --project beta --skip-project beta
+check "--project with --skip-project: the named ones, less the skipped one" selected alpha beta
+pjrun --dry-run --skip-project Beta --project alpha --project beta
+check "--skip-project before --project, in another case: the same choice" selected alpha beta
+pjrun --dry-run --project alpha --skip-project beta
+check "--skip-project of a project that --project does not name: no error, it stays out" selected alpha beta
+pjrun --dry-run --project alpha --skip-project alpha
+check "one name in both flags: --skip-project wins" selected none "alpha beta"
+pjrun --project alpha --skip-project nosuch
+check "both flags, one name unknown: an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --project Alpha --dry-run
 check "project names match case-insensitively, as repo names are lowercased" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q 'selected projects: alpha'" _ "$OUT"
+pjhome sel5 alpha beta gamma
+pjrun --project alpha --project beta --skip-project beta
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -8
+check "both flags (real run): only what is named and not skipped gets a repo, a key, a sync dir and a route" bash -c "[ $RC -eq 0 ] && [ \"$(created)\" = 'mem-project-alpha mem-project-code-workspace ' ] && [ \"$(routed)\" = 'alpha' ] && [ ! -e '$H/.ssh/mem-project-beta_ed25519' ] && [ ! -e '$H/.claudesync.d/project-beta' ]"
 
 echo "--- the dry run's plan says for every repo what would happen to it"
 planline() { printf '%s\n' "$OUT" | sed -n '/repos (private, in/,/deploy keys/p' | grep "^    $1 "; }
@@ -1747,6 +1762,9 @@ check "PROJECTS=\"alpha beta\" becomes two --project flags: those two are select
 pjdoc doc-pj2
 DOC_WS="$H/code" DOC_SKIP="alpha" rundoc 3
 check "SKIP_PROJECTS=\"alpha\" becomes --skip-project: the other two are selected" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q 'selected projects: beta gamma' && printf '%s\n' \"\$1\" | grep -q 'skipped by choice: alpha'" _ "$OUT"
+pjdoc doc-pj3
+DOC_WS="$H/code" DOC_PROJECTS="alpha beta" DOC_SKIP="beta" rundoc 3
+check "PROJECTS=\"alpha beta\" with SKIP_PROJECTS=\"beta\": alpha is selected, the other two are skipped by choice" selected alpha "beta gamma"
 pjdoc doc-pj4
 DOC_WS="$H/code" DOC_LITERAL=1 rundoc 3
 check "the doc's own empty defaults (PROJECTS=\"\", SKIP_PROJECTS=\"\") run as written: nothing skipped by choice" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'skipped by choice'" _ "$OUT"
