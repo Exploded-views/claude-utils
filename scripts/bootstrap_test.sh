@@ -502,6 +502,11 @@ check "usage error: the shared test token file was not touched" [ -e "$BASE/orgt
 newhome td10; mktok
 tokrun --yes --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
 check "a pause for a missing check key changes nothing: the token file is still there for the next run" bash -c "[ $RC -eq 3 ] && [ -f '$TF' ] && [ \"\$(cat '$TF')\" = '$ORGTOK' ]"
+check "a pause that leaves the token file says so, and who deletes it" bash -c "printf '%s\n' \"\$1\" | grep -F '$TF' | grep -q 'still there.*next real run deletes it.*delete it yourself'" _ "$OUT"
+check "a pause that leaves the token file: the token is not in the output" notoken
+mkdir -p "$H/.config/claude-memsync"; cp "$BASE/app.pem" "$H/.config/claude-memsync/memsync-check.pem"; chmod 600 "$H/.config/claude-memsync/memsync-check.pem"
+tokrun --yes --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
+check "the run after the pause deletes the token file" bash -c "[ $RC -ne 3 ] && [ ! -e '$TF' ]"
 newhome td9; mktok
 SH_OUT="$BASE/sig.out"; rm -f "$SH_OUT"
 (HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" STUB_HANG=1 STUB_TOKEN="$TOKEN" STUB_ORG_TOKEN="$ORGTOK" REAL_DIR="$REAL" GIT_CONFIG_NOSYSTEM=1 \
