@@ -223,8 +223,8 @@ flowchart TB
 - If two machines commit changes to the same lines of a file, syncing of that repo stops
   until you resolve it by hand, and both versions are kept; see
   [Rebase conflicts](docs/claude-memsync.md#rebase-conflicts). The exception is a list
-  entry in `MEMORY.md` that both machines edited: one version wins, and the other is only
-  in the git history.
+  entry in `MEMORY.md` that both machines edited: one version wins, and the other is
+  dropped.
 - File names, sizes, commit times and the recipients' public keys stay visible
   to the git host. [docs/security.md](docs/security.md) lists what is and is
   not protected.
