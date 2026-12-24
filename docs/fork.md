@@ -13,8 +13,8 @@ CI in [ci.md](ci.md), and user-visible changes in
 
 The fork turns `claude-memsync` from "one private repo per person" into an
 encrypted, layered memory store for people who work across several machines
-and several confidential contexts. The other tools (`distill`, `claude-focus`)
-are as upstream ships them.
+and several confidential contexts. `claude-focus` and the distill skills are as
+upstream ships them; the `distill` command has fork changes.
 
 ## Relationship to upstream
 
@@ -151,7 +151,7 @@ ahead of the last release; "Unreleased" in the [CHANGELOG](../CHANGELOG.md) list
 | Issue | What |
 |---|---|
 | [#2](https://github.com/Exploded-views/claude-utils/issues/2) | Consistent repo keys across hosts. Keys in `routes.json` can differ between hosts, so a command printed on one host can fail on another; `--repo` already accepts the GitHub repo name for that reason |
-| [#5](https://github.com/Exploded-views/claude-utils/issues/5) | A precomputed changes index, so per-prompt hooks spawn no git. The performance budgets are already enforced by tests and shipped as budget archives (see [releases.md](releases.md#the-budget-bench)) |
+| [#5](https://github.com/Exploded-views/claude-utils/issues/5) | A precomputed changes index, so per-prompt hooks spawn no git. The performance budgets are covered by budget tests that are run by hand, and shipped as budget archives (see [releases.md](releases.md#the-budget-bench)) |
 | [#10](https://github.com/Exploded-views/claude-utils/issues/10) | A `release <repo>` command to lift a private-only hold on purpose |
 
 Also planned and not built: `join self` (break-glass join with no member

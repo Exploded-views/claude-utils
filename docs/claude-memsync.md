@@ -986,7 +986,7 @@ configured in your environment:
 - **HTTPS with Git Credential Manager** (`gh auth login` on Windows populates
   this): zero extra setup.
 - **SSH**: ensure `ssh-agent` is running for your user session and your key is
-  loaded. On Linux, `systemctl --enable-linger <user>` keeps the user instance
+  loaded. On Linux, `loginctl enable-linger <user>` keeps the user instance
   running across logoffs if you want sync activity while not logged in.
 - **PAT in URL** (`https://<token>@github.com/...`): works but the token ends up
   in `~/.claudesync/.git/config`. Not recommended.
