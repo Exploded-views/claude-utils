@@ -315,6 +315,67 @@ func TestSync_ActiveForeignWriter(t *testing.T) {
 	wantOnlyBFailed(t, bares, "foreign writer", "--once", "--ignore-foreign-writers")
 }
 
+// The pause outlasts the writer: the next run of a timer is not the cleanup
+// that ends it, and would mirror what the writer left behind.
+func TestSync_ForeignWriterPauseOutlastsTheWriter(t *testing.T) {
+	h, cfgs, bares := routedSyncHost(t)
+	setForeign(t, cfgs["b"], foreign.Writer{SystemdUnit: "old-sync.timer"})
+	h.setUnit("old-sync.timer", "enabled")
+	if code, out := syncOnce(t, "--once"); code != 1 {
+		t.Fatalf("exit %d, stdout %q", code, out)
+	}
+	h.setUnit("old-sync.timer", "disabled")
+	for range 2 {
+		wantOnlyBFailed(t, bares, "foreign writer", "--once")
+	}
+	if _, err := os.Stat(foreignHeldPath(cfgs["a"].SyncDir)); err == nil {
+		t.Error("only the repo that lists the writer is paused")
+	}
+	if code, out := syncOnce(t, "--once", "--ignore-foreign-writers"); code != 0 || out != "a: synced\nb: synced\n" {
+		t.Fatalf("after the cleanup: exit %d, stdout %q", code, out)
+	}
+	if code, out := syncOnce(t, "--once"); code != 0 {
+		t.Fatalf("the pause came back: exit %d, stdout %q", code, out)
+	}
+}
+
+// A pause the service left is not lifted by a timer either.
+func TestSync_KeepsThePauseOfAStoppedService(t *testing.T) {
+	_, cfgs, bares := routedSyncHost(t)
+	rec := foreignHeldPath(cfgs["b"].SyncDir)
+	if err := os.MkdirAll(filepath.Dir(rec), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "2026-01-01T00:00:00Z foreign writer seen: restart after cleanup (x)\n"
+	if err := os.WriteFile(rec, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantOnlyBFailed(t, bares, "foreign writer", "--once")
+	if got, err := os.ReadFile(rec); err != nil || string(got) != body {
+		t.Errorf("the pause changed: %q %v", got, err)
+	}
+}
+
+func TestSync_SingleRepoForeignWriterPause(t *testing.T) {
+	cfg, bare := singleSyncHost(t)
+	h := useFakeHost(t)
+	setForeign(t, cfg, foreign.Writer{SystemdUnit: "old-sync.timer"})
+	syncNote(t, cfg, "p1", "local.md", "from here\n")
+	head := bareHead(t, bare)
+	for _, state := range []string{"enabled", "disabled"} {
+		h.setUnit("old-sync.timer", state)
+		code, out := syncOnce(t, "--once")
+		if code != 1 || !strings.HasPrefix(out, "memory: failed: ") || !strings.Contains(out, "foreign writer") || bareHead(t, bare) != head {
+			t.Fatalf("%s: exit %d, stdout %q", state, code, out)
+		}
+	}
+	for _, args := range [][]string{{"--once", "--ignore-foreign-writers"}, {"--once"}} {
+		if code, out := syncOnce(t, args...); code != 0 || out != "memory: synced\n" {
+			t.Fatalf("%v: exit %d, stdout %q", args, code, out)
+		}
+	}
+}
+
 func TestSync_WrongUsage(t *testing.T) {
 	_, _, bares := routedSyncHost(t)
 	head := bareHead(t, bares["a"])
