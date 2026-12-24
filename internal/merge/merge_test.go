@@ -623,12 +623,20 @@ func TestMerge_DeletedEntryStaysDeleted(t *testing.T) {
 		lines(entryB, entryC))
 }
 
+// A side with no entry of the older list left has deleted nothing, so the only
+// entry of a list comes back when it is deleted while the other side adds one.
+// That is the known limit of the rule.
 func TestMerge_OnlyEntryDeletedWhileOtherAdds(t *testing.T) {
 	sameEitherWay(t,
 		lines(title, "", entryA),
 		lines(title),
 		lines(title, "", entryA, entryB),
-		lines(title, "", entryB))
+		lines(title, "", entryA, entryB))
+	sameEitherWay(t,
+		lines(entryA),
+		"",
+		lines(entryA, entryB),
+		lines(entryA, entryB))
 }
 
 func TestMerge_DeletedButEditedEntryStays(t *testing.T) {
@@ -805,4 +813,148 @@ func TestMerge_TextWithoutAListIsLeftAlone(t *testing.T) {
 	if want := lines("## S", "ONE", "two", "THREE  "); conflict || got != want {
 		t.Fatalf("got (%v) %q, want %q", conflict, got, want)
 	}
+}
+
+// withTitle is a list under the title, without it the list alone.
+func withTitle(titled bool, entries ...string) string {
+	if titled {
+		entries = append([]string{title, ""}, entries...)
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	return lines(entries...)
+}
+
+func TestMerge_EmptiedListDeletesNothing(t *testing.T) {
+	for _, titled := range []bool{true, false} {
+		doc := func(e ...string) string { return withTitle(titled, e...) }
+		sameEitherWay(t, doc(entryA, entryB), doc(), doc(entryA, entryB, entryC), doc(entryA, entryB, entryC))
+	}
+}
+
+func TestMerge_ListRewrittenAsTextDeletesNothing(t *testing.T) {
+	text := "Both are in one note now."
+	sameEitherWay(t,
+		lines(title, "", entryA, entryB),
+		lines(title, "", text),
+		lines(title, "", entryA, entryB, entryC),
+		lines(title, "", text, "", entryA, entryB, entryC))
+	sameEitherWay(t,
+		lines(entryA, entryB),
+		lines(text),
+		lines(entryA, entryB, entryC),
+		lines(text, entryA, entryB, entryC))
+}
+
+// The new entries of a side that kept none of the old ones have no old entry to
+// follow, so they stand first.
+func TestMerge_ReplacedListDeletesNothing(t *testing.T) {
+	for _, titled := range []bool{true, false} {
+		doc := func(e ...string) string { return withTitle(titled, e...) }
+		sameEitherWay(t,
+			doc(entryA, entryB),
+			doc(entryD, entryE),
+			doc(entryA, entryB, entryC),
+			doc(entryD, entryE, entryA, entryB, entryC))
+	}
+}
+
+func TestMerge_OneEntryLeftDeletesTheOthers(t *testing.T) {
+	for _, titled := range []bool{true, false} {
+		doc := func(e ...string) string { return withTitle(titled, e...) }
+		sameEitherWay(t,
+			doc(entryA, entryB, entryC),
+			doc(entryA),
+			doc(entryA, entryB, entryC, entryD),
+			doc(entryA, entryD))
+	}
+}
+
+func TestMerge_OneEditedEntryLeftDeletesTheOthers(t *testing.T) {
+	for _, titled := range []bool{true, false} {
+		doc := func(e ...string) string { return withTitle(titled, e...) }
+		sameEitherWay(t,
+			doc(entryA, entryB, entryC),
+			doc(entryA2),
+			doc(entryA, entryB, entryC, entryD),
+			doc(entryA2, entryD))
+	}
+}
+
+// eachOrder pins what each order of a and b gives, without a conflict.
+func eachOrder(t *testing.T, base, a, b, ab, ba string) {
+	t.Helper()
+	for _, c := range []struct{ name, ours, theirs, want string }{
+		{"a,b", a, b, ab},
+		{"b,a", b, a, ba},
+	} {
+		got, conflict := Merge(base, c.ours, c.theirs)
+		if conflict || got != c.want {
+			t.Errorf("%s: got (conflict=%v) %q, want %q", c.name, conflict, got, c.want)
+		}
+	}
+}
+
+func TestMerge_EmptyFileAgainstAnAdd(t *testing.T) {
+	// No heading: every entry is still there.
+	sameEitherWay(t, lines(entryA, entryB), "", lines(entryA, entryB, entryC), lines(entryA, entryB, entryC))
+
+	// Under a title: every entry is still there. The title goes, because the
+	// empty side changed it and the other did not; its blank line stays.
+	all := "\n\n" + lines(entryA, entryB, entryC)
+	eachOrder(t, lines(title, "", entryA, entryB), "", lines(title, "", entryA, entryB, entryC), all, all)
+
+	// Two sections, one changed: the unchanged one is gone, the changed one is
+	// there whole. The blank line stands for the empty file's preamble.
+	one := lines("## One", entryA, entryB, "")
+	eachOrder(t,
+		one+lines("## Two", entryC, entryD),
+		"",
+		one+lines("## Two", entryC, entryD, entryE),
+		"\n"+lines("## Two", entryC, entryD, entryE),
+		lines("## Two", entryC, entryD, entryE)+"\n")
+}
+
+func TestMerge_CutFileAfterAWholeEntry(t *testing.T) {
+	for _, titled := range []bool{true, false} {
+		doc := func(e ...string) string { return withTitle(titled, e...) }
+		// Charlie is gone: the cut file still holds entries of the old list.
+		sameEitherWay(t,
+			doc(entryA, entryB, entryC),
+			doc(entryA, entryB),
+			doc(entryA, entryB, entryC, entryD),
+			doc(entryA, entryB, entryD))
+	}
+}
+
+func TestMerge_CutFileInTheMiddleOfALine(t *testing.T) {
+	base := lines(entryA, entryB, entryC)
+	added := lines(entryA, entryB, entryC, entryD)
+	// Cut before the link is whole: the stub is a new entry, Charlie is gone.
+	stub := "- [Charlie](char"
+	cut := lines(entryA, entryB) + stub
+	want := lines(entryA, entryB, stub, entryD)
+	eachOrder(t, base, cut, added, want, want)
+	// Cut after the link: the cut line is taken for an edit of Charlie.
+	short := "- [Charlie](charlie.md) — th"
+	cut = lines(entryA, entryB) + short
+	want = lines(entryA, entryB, short, entryD)
+	eachOrder(t, base, cut, added, want, want)
+}
+
+func TestMerge_CutFileInTheFirstOfTwoSections(t *testing.T) {
+	one := lines("## One", entryA, entryB, entryC, "")
+	two := lines("## Two", entryD)
+	cut := lines("## One", entryA)
+
+	// The other side adds to the first: its other old entries are gone, and so
+	// is the second section.
+	want := lines("## One", entryA, entryE)
+	eachOrder(t, one+two, cut, lines("## One", entryA, entryB, entryC, entryE, "")+two, want, want)
+
+	// The other side adds to the second: the first is taken as cut, the second
+	// is there whole.
+	want = cut + "\n" + lines("## Two", entryD, entryE)
+	eachOrder(t, one+two, cut, one+lines("## Two", entryD, entryE), want, want)
 }
