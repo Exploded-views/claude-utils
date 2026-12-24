@@ -499,3 +499,249 @@ func TestMerge_OverCapOneSideAddsCopies(t *testing.T) {
 		t.Fatalf("swapped sides: want 1103 Notes sections, got %d", c)
 	}
 }
+
+func lines(l ...string) string { return strings.Join(l, "\n") + "\n" }
+
+const (
+	title   = "# Memory index"
+	entryA  = "- [Alpha](alpha.md) — first"
+	entryA2 = "- [Alpha](alpha.md) — first, edited"
+	entryB  = "- [Bravo](bravo.md) — second"
+	entryC  = "- [Charlie](charlie.md) — third"
+	entryD  = "- [Delta](delta.md) — fourth"
+	entryE  = "- [Echo](echo.md) — fifth"
+)
+
+// sameEitherWay merges a and b over base in both orders and wants the same
+// clean text, which a further merge with either side leaves as it is.
+func sameEitherWay(t *testing.T, base, a, b, want string) {
+	t.Helper()
+	for _, c := range []struct{ name, base, ours, theirs string }{
+		{"a,b", base, a, b},
+		{"b,a", base, b, a},
+		{"again with a", base, want, a},
+		{"again with b", base, want, b},
+	} {
+		got, conflict := Merge(c.base, c.ours, c.theirs)
+		if conflict || got != want {
+			t.Errorf("%s: got (conflict=%v) %q, want %q", c.name, conflict, got, want)
+		}
+	}
+}
+
+func TestMerge_TitleAndListBothAdd(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA),
+		lines(title, "", entryA, entryB),
+		lines(title, "", entryA, entryC),
+		lines(title, "", entryA, entryB, entryC))
+}
+
+func TestMerge_TitleOnlyBaseBothAddFirstEntries(t *testing.T) {
+	sameEitherWay(t,
+		lines(title),
+		lines(title, "", entryC),
+		lines(title, "", entryB),
+		lines(title, "", entryB, entryC))
+}
+
+func TestMerge_TitleTextAndListBothAdd(t *testing.T) {
+	head := []string{title, "", "One line per note.", ""}
+	doc := func(e ...string) string { return lines(append(head[:4:4], e...)...) }
+	sameEitherWay(t, doc(entryA), doc(entryA, entryC), doc(entryA, entryB), doc(entryA, entryB, entryC))
+}
+
+// The runs two sides add at one place are ordered by their text, whichever
+// side they are on, and each run keeps its own order.
+func TestMerge_AddedRunsHaveOneOrder(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA, entryE),
+		lines(title, "", entryA, entryD, entryB, entryE),
+		lines(title, "", entryA, entryC, entryE),
+		lines(title, "", entryA, entryC, entryD, entryB, entryE))
+}
+
+func TestMerge_AddsStayAtTheirPlace(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryC, entryD),
+		lines(title, "", entryE, entryC, entryD),
+		lines(title, "", entryC, entryD, entryA),
+		lines(title, "", entryE, entryC, entryD, entryA))
+}
+
+func TestMerge_TitleChangedDifferentlyConflicts(t *testing.T) {
+	got, conflict := Merge(
+		lines(title, "", entryA),
+		lines("# Notes of one", "", entryA, entryB),
+		lines("# Notes of two", "", entryA, entryC))
+	if !conflict || !strings.Contains(got, "<<<<<<<") {
+		t.Fatalf("want a conflict with markers, got (%v) %q", conflict, got)
+	}
+	for _, want := range []string{"# Notes of one", "# Notes of two", "bravo.md", "charlie.md"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lost %q: %q", want, got)
+		}
+	}
+}
+
+func TestMerge_TitleChangedTheSameOnBoth(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA),
+		lines("# Notes", "", entryA, entryB),
+		lines("# Notes", "", entryA, entryC),
+		lines("# Notes", "", entryA, entryB, entryC))
+}
+
+func TestMerge_TitleChangedOnOneSideEntryAddedOnOther(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA),
+		lines("# Notes", "", entryA),
+		lines(title, "", entryA, entryB),
+		lines("# Notes", "", entryA, entryB))
+}
+
+// The title and a line under it change on different sides: the head is merged
+// as text, the list as a list.
+func TestMerge_TwoHeadEditsAndTwoAdds(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", "keep", "", "One line per note.", "", entryA),
+		lines("# Notes", "", "keep", "", "One line per note.", "", entryA, entryB),
+		lines(title, "", "keep", "", "Each note once.", "", entryA, entryC),
+		lines("# Notes", "", "keep", "", "Each note once.", "", entryA, entryB, entryC))
+}
+
+func TestMerge_DeletedEntryStaysDeleted(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA, entryB),
+		lines(title, "", entryB),
+		lines(title, "", entryA, entryB, entryC),
+		lines(title, "", entryB, entryC))
+	sameEitherWay(t,
+		lines(entryA, entryB),
+		lines(entryB),
+		lines(entryA, entryB, entryC),
+		lines(entryB, entryC))
+}
+
+func TestMerge_OnlyEntryDeletedWhileOtherAdds(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA),
+		lines(title),
+		lines(title, "", entryA, entryB),
+		lines(title, "", entryB))
+}
+
+func TestMerge_DeletedButEditedEntryStays(t *testing.T) {
+	sameEitherWay(t,
+		lines(title, "", entryA, entryB),
+		lines(title, "", entryB),
+		lines(title, "", entryA2, entryB),
+		lines(title, "", entryA2, entryB))
+}
+
+// An entry with no link is known by its whole line, so an edit of it is one
+// line gone and one added, at the same place.
+func TestMerge_EditedPlainEntryIsNotDoubled(t *testing.T) {
+	sameEitherWay(t,
+		lines("- one", "- two"),
+		lines("- one", "- two, edited"),
+		lines("- one", "- two", "- three"),
+		lines("- one", "- two, edited", "- three"))
+}
+
+func TestMerge_EntryTwiceInBase(t *testing.T) {
+	base := lines(title, "", entryA, entryA, entryB)
+	one := lines(title, "", entryA, entryB)
+	none := lines(title, "", entryB)
+	added := lines(title, "", entryA, entryA, entryB, entryC)
+	// One of the two removed: the entry is still there.
+	sameEitherWay(t, base, one, added, lines(title, "", entryA, entryB, entryC))
+	// Both removed: it goes.
+	sameEitherWay(t, base, none, added, lines(title, "", entryB, entryC))
+	// Both removed on one side, one on the other: what is left there is as in base.
+	sameEitherWay(t, base, none, lines(title, "", entryA, entryB, entryC), lines(title, "", entryB, entryC))
+}
+
+// Removing the first of two copies moves nothing.
+func TestMerge_FirstOfTwoCopiesRemoved(t *testing.T) {
+	sameEitherWay(t,
+		lines(entryA, entryB, entryA),
+		lines(entryB, entryA, entryD),
+		lines(entryA, entryB, entryA, entryC),
+		lines(entryA, entryB, entryC, entryD))
+}
+
+// Reconcile merges with an empty base: there is nothing to have been deleted.
+func TestMerge_EmptyBaseDropsNothing(t *testing.T) {
+	a := lines(title, "", entryA, entryB)
+	b := lines(title, "", entryC, entryB)
+	for _, c := range []struct{ ours, theirs, want string }{
+		{a, b, lines(title, "", entryA, entryB, entryC)},
+		{b, a, lines(title, "", entryC, entryB, entryA)},
+		{lines(title), a, a},
+		{a, lines(title), a},
+		{lines(entryC), lines(entryB), lines(entryC, entryB)},
+	} {
+		got, conflict := Merge("", c.ours, c.theirs)
+		if conflict || got != c.want {
+			t.Errorf("Merge(\"\", %q, %q) = (%v) %q, want %q", c.ours, c.theirs, conflict, got, c.want)
+		}
+	}
+}
+
+// A side that moved entries keeps the order as before: this side's first.
+func TestMerge_MovedEntriesKeepOursOrder(t *testing.T) {
+	base := lines(title, "", entryA, entryB, entryC)
+	moved := lines(title, "", entryC, entryA, entryB)
+	added := lines(title, "", entryA, entryD, entryB, entryC)
+	for _, c := range []struct{ ours, theirs, want string }{
+		{moved, added, lines(title, "", entryC, entryA, entryB, entryD)},
+		{added, moved, lines(title, "", entryA, entryD, entryB, entryC)},
+	} {
+		got, conflict := Merge(base, c.ours, c.theirs)
+		if conflict || got != c.want {
+			t.Errorf("got (%v) %q, want %q", conflict, got, c.want)
+		}
+	}
+}
+
+func TestMerge_TextAfterListChangedOnBothConflicts(t *testing.T) {
+	doc := func(tail string) string { return lines(title, "", entryA, "", tail) }
+	got, conflict := Merge(doc("the end"), doc("the end, by one"), doc("the end, by two"))
+	if !conflict {
+		t.Fatalf("want a conflict, got %q", got)
+	}
+}
+
+func TestMerge_ListUnderHeadingWithTextFirst(t *testing.T) {
+	doc := func(e ...string) string {
+		return lines(append([]string{title, "", "## Tools", "", "Use these.", ""}, e...)...)
+	}
+	sameEitherWay(t, doc(entryA), doc(entryA, entryB), doc(entryA, entryC), doc(entryA, entryB, entryC))
+}
+
+// Entries over several lines are not merged as a list: a line of one could
+// land under another.
+func TestMerge_EntriesOverSeveralLinesStillStop(t *testing.T) {
+	for _, more := range []string{"  and more of it", "  - and a part of it"} {
+		base := lines(title, "", entryA, more)
+		got, conflict := Merge(base, lines(title, "", entryA, more, entryB), lines(title, "", entryA, more, entryC))
+		if !conflict {
+			t.Errorf("%q: want a conflict, got %q", more, got)
+		}
+	}
+}
+
+// Two different lines with one link count as one entry in a union. Under a
+// title such a file is merged as text, so neither line is lost.
+func TestMerge_TwoLinesOneLinkUnderTitleBothKept(t *testing.T) {
+	see := "- see also [Alpha](alpha.md)"
+	base := lines(title, "", entryA, see, entryB, entryC)
+	got, conflict := Merge(base,
+		lines(title, "", entryD, entryA, see, entryB, entryC),
+		lines(title, "", entryA, see, entryB, entryC, entryE))
+	want := lines(title, "", entryD, entryA, see, entryB, entryC, entryE)
+	if conflict || got != want {
+		t.Fatalf("got (%v) %q, want %q", conflict, got, want)
+	}
+}
