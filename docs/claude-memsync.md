@@ -139,10 +139,46 @@ and SSH keys. None require root.
 | `claude-memsync status` | Print `running (pid N)`, `stopped` or `service: not installed` (a foreground or dry run), then the routing and per-repo state. Exits non-zero only when a repo is in an error state (its loop keeps failing) or the routes file is unusable. |
 | `claude-memsync record-stop` | Record an unclean service stop (see [Unclean stop records](#unclean-stop-records)). Always exits 0. |
 | `claude-memsync run` | Run in the foreground (for debugging). |
+| `claude-memsync sync --once` | Pull and push every repo one time and exit. See [Sync once](#sync-once). |
 | `claude-memsync changes --since <rev>` or `--marker <file>` | List memory files changed in the sync repo since a point (`--project`, `--json`, `--limit`, `--update-marker`, `--hook`). See [Telling a running session what changed](#telling-a-running-session-what-changed). |
 | `claude-memsync distill` | Rebuild the distilled-memory catalog index (`--prune`, `--dry-run`, and with several repos `--repo <name>` or `--config <path>`, `--routes <path>`). See [distilling-memories.md](distilling-memories.md). |
 | `claude-memsync log append <file> [text...]` / `log check [--] <file>...` | Append a UTC-minute-stamped line to a decision or state log, or list the lines a prefix filter would skip. See [Decision and state logs](#decision-and-state-logs). |
 | `claude-memsync version [--json]` | Print the version. See [version output](#version-output). |
+
+## Sync once
+
+`claude-memsync sync --once` pulls and pushes every repo of this host one time,
+in the foreground, and exits. It is for a host without the service, or for a
+timer. `--repo <name>` or `--config <path>` picks one repo, `--routes <path>`
+names the routes file and `--ignore-foreign-writers` is as for `run`.
+
+It prints one line per repo on stdout, `<name>: synced` or
+`<name>: failed: <reason>` (the name is `memory` without a routes file); the
+log goes to stderr. `synced` means the repo is level with its remote as far as
+this host may bring it. What the service would log and try again later is a
+failure here. Notes the [scrub](#secret-scrub-and-denylist) holds back are not.
+
+It runs the checks of a service start and takes the same lock. A repo the
+service (or another sync) holds fails at once: the service syncs it by itself,
+and is neither stopped nor started. A repo that fails the private-only check is
+not retried. The first Ctrl-C (or SIGTERM) lets the repo being synced finish and
+skips the rest; a second one stops at once.
+
+| Exit | Meaning |
+|---|---|
+| 0 | every repo synced |
+| 1 | a repo failed, or nothing could be loaded |
+| 2 | wrong usage |
+| 130 | stopped by a second interrupt |
+
+A timer, here as a crontab line every half hour:
+
+```sh
+*/30 * * * * claude-memsync sync --once >>"$HOME/memsync.log" 2>&1
+```
+
+cron has a short `PATH` and no agent: give the program's full path if it is not
+found, and make sure git can reach the remote without a prompt.
 
 ## Unclean stop records
 

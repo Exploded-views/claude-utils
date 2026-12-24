@@ -1,4 +1,282 @@
 package main
 
-// runSync is not built yet.
-func runSync(args []string) int { return 0 }
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"sync/atomic"
+
+	"github.com/MarimerLLC/claude-utils/internal/config"
+	"github.com/MarimerLLC/claude-utils/internal/lock"
+	"github.com/MarimerLLC/claude-utils/internal/proc"
+	"github.com/MarimerLLC/claude-utils/internal/route"
+	"github.com/MarimerLLC/claude-utils/internal/secretcmd"
+	syncpkg "github.com/MarimerLLC/claude-utils/internal/sync"
+)
+
+// singleRepoName labels the repo of a host without a routes file.
+const singleRepoName = "memory"
+
+var (
+	errSyncLocked  = errors.New("the claude-memsync service or another sync has this repo and syncs it by itself")
+	errSyncForeign = errors.New("a foreign writer is active: nothing is mirrored, committed or pushed for this repo until it is cleaned up")
+)
+
+// syncPlan is what `sync --once` acts on.
+type syncPlan struct {
+	set        *routedSet // nil: a single repo without a routes file
+	configPath string     // that repo's config.json
+	routes     string     // the routes file, when set is not nil
+	names      []string
+	cfgs       map[string]config.Config
+}
+
+// runSync implements `claude-memsync sync --once`: one pull and push of every
+// repo in the foreground, for a host without the service or for a timer.
+func runSync(args []string) int {
+	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
+	once := flags.Bool("once", false, "pull and push one time, then exit (required)")
+	repo := flags.String("repo", "", "sync only this repo of routes.json (default: every repo this host has)")
+	cfgPath := flags.String("config", "", "path to config.json of the one repo to sync")
+	routes := flags.String("routes", "", "path to routes.json (default: $"+routesEnv+", then ~/.config/claude-memsync/routes.json if it exists)")
+	var opts guardOpts
+	flags.BoolVar(&opts.IgnoreForeign, "ignore-foreign-writers", false, "sync although a foreignWriters entry is active or cannot be checked (logged)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	switch {
+	case flags.NArg() > 0:
+		fmt.Fprintf(os.Stderr, "sync: unexpected argument %q\n", flags.Arg(0))
+		return 2
+	case !*once:
+		fmt.Fprintln(os.Stderr, "sync: give --once; `claude-memsync run` or the installed service is what syncs all the time")
+		return 2
+	case *repo != "" && *cfgPath != "":
+		fmt.Fprintln(os.Stderr, "sync: --repo and --config both name a repo; give one")
+		return 2
+	}
+	plan, code, err := planSync(repoSel{Repo: *repo, Config: *cfgPath, Routes: *routes})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sync:", err)
+		return code
+	}
+	return plan.run(opts)
+}
+
+// planSync picks the repos. On an error code is the exit status: 2 for a repo
+// named wrongly, 1 for something that cannot be loaded.
+func planSync(sel repoSel) (p *syncPlan, code int, err error) {
+	path, routed, err := resolveRoutesPath(sel.Routes)
+	if err != nil {
+		return nil, 1, err
+	}
+	if !routed {
+		if sel.Repo != "" {
+			return nil, 2, errors.New("--repo needs a routes file (see --routes)")
+		}
+		cp := sel.Config
+		if cp == "" {
+			cp = defaultConfigPath()
+		}
+		cfg, err := loadConfig(cp)
+		if err != nil {
+			return nil, 1, fmt.Errorf("load config %s: %w", cp, err)
+		}
+		if err := legacyGuard(cfg); err != nil {
+			return nil, 1, err
+		}
+		return &syncPlan{configPath: cp, names: []string{singleRepoName}, cfgs: map[string]config.Config{singleRepoName: cfg}}, 0, nil
+	}
+	set, err := loadRouted(path)
+	if err != nil {
+		return nil, 1, err
+	}
+	if len(set.Cfgs) == 0 {
+		return nil, 1, fmt.Errorf("%s: this host has none of the repos", path)
+	}
+	p = &syncPlan{set: set, routes: path, names: set.names(), cfgs: set.Cfgs}
+	if sel.Repo == "" && sel.Config == "" {
+		return p, 0, nil
+	}
+	_, name, err := resolveRepo(sel, false)
+	if err != nil {
+		if sel.Repo != "" {
+			return nil, 2, err
+		}
+		return nil, 1, err
+	}
+	if _, ok := set.Cfgs[name]; !ok {
+		// Syncing it on its own would mirror other repos' folders into it.
+		return nil, 1, fmt.Errorf("%s is not the config of a repo in %s", sel.Config, path)
+	}
+	p.names = []string{name}
+	return p, 0, nil
+}
+
+// run takes the locks, does what a service start does for the repos it got, and
+// syncs them one after the other. It prints one line per repo on stdout.
+func (p *syncPlan) run(opts guardOpts) int {
+	secretcmd.SetDaemon(true) // a timer has nobody to answer a key command
+	defer secretcmd.SetDaemon(false)
+	interrupted, stop := watchSyncSignals()
+	defer stop()
+
+	// The locks come first, so nothing is written or cleared while a service
+	// runs. They are never waited for.
+	failed := map[string]error{}
+	held := map[string]config.Config{}
+	for _, name := range p.names {
+		l, err := lock.Acquire(p.cfgs[name].SyncDir)
+		switch {
+		case errors.Is(err, lock.ErrHeld):
+			failed[name] = errSyncLocked
+		case err != nil:
+			failed[name] = err
+		default:
+			defer l.Release()
+			held[name] = p.cfgs[name]
+		}
+	}
+
+	var guard *routedSet
+	var loops map[string]*syncpkg.Loop
+	if len(held) > 0 {
+		guard, loops = p.start(opts, held, failed)
+	}
+
+	code := 0
+	for _, name := range p.names {
+		err := failed[name]
+		if err == nil && interrupted() {
+			err = errInterrupted
+		}
+		if err == nil && guard != nil {
+			guard.recheckForeign()
+			if guard.held(name) {
+				err = errSyncForeign
+			}
+		}
+		if err == nil {
+			err = loops[name].Once(context.Background())
+		}
+		if err == nil {
+			fmt.Fprintf(os.Stdout, "%s: synced\n", name)
+			continue
+		}
+		code = 1
+		log.Printf("sync: [%s] failed: %v", name, err)
+		fmt.Fprintf(os.Stdout, "%s: failed: %s\n", name, strings.SplitN(err.Error(), "\n", 2)[0])
+	}
+	return code
+}
+
+// start is the checks of a service start, for the repos whose lock is held and
+// no others. A repo that may not sync goes into failed; every other one gets a
+// loop. guard, for a routed host, is the set of the held repos.
+func (p *syncPlan) start(opts guardOpts, held map[string]config.Config, failed map[string]error) (guard *routedSet, loops map[string]*syncpkg.Loop) {
+	loops = map[string]*syncpkg.Loop{}
+	if p.set != nil {
+		p.set.Router.Writable()
+	}
+	isHeld := func(dir string) bool {
+		for _, c := range held {
+			if c.SyncDir == dir {
+				return true
+			}
+		}
+		return false
+	}
+	if err := startGuardFor(p.configPath, p.routes, p.set != nil, opts, isHeld); err != nil {
+		for name := range held {
+			failed[name] = err
+		}
+		return nil, loops
+	}
+	for _, name := range p.names {
+		cfg, ok := held[name]
+		if !ok {
+			continue
+		}
+		if err := refreshEncryption(cfg); err != nil {
+			failed[name] = fmt.Errorf("refresh encryption settings: %w", err)
+			continue
+		}
+		// No retry and no hold record: nothing here stays to re-check it, and
+		// the next run checks again.
+		if err := startCheck(cfg); err != nil {
+			failed[name] = fmt.Errorf("private-only check: %w", err)
+			continue
+		}
+		clearHeld(cfg.SyncDir)
+		loop := &syncpkg.Loop{Cfg: cfg, PushAllowed: pushWatch(cfg, log.Printf)}
+		if p.set != nil {
+			loop.Name, loop.Owns = name, p.set.Router.Owns(name)
+		}
+		loops[name] = loop
+	}
+	if p.set == nil {
+		return nil, loops
+	}
+
+	// recheckForeign clears and writes a marker in every repo of its set, so it
+	// gets a set of the held repos only.
+	p.set.fmu.Lock()
+	guard = &routedSet{Path: p.set.Path, File: p.set.File, Router: p.set.Router, Cfgs: held, fglobal: p.set.fglobal}
+	p.set.fmu.Unlock()
+	guard.recheckForeign()
+	for name, loop := range loops {
+		loop.Hold = func() bool { return guard.held(name) }
+	}
+	// The expiries are written into the registry, so only while we hold it.
+	if p.set.File.Registry != "" {
+		dir := route.ExpandHome(p.set.File.Registry)
+		for _, c := range held {
+			if sameDir(c.SyncDir, dir) {
+				p.set.publishExpiries()
+				break
+			}
+		}
+	}
+	if primary, ok := p.set.Primary(); ok {
+		if !p.set.Router.WarmWithin(claudeFolders(primary.ClaudeProjectsDir), warmDeadline) {
+			log.Printf("routing: start-up resolution is still running after %v; the rest is decided as git answers", warmDeadline)
+		}
+	}
+	return guard, loops
+}
+
+// watchSyncSignals takes over SIGINT and SIGTERM: the first lets the repo being
+// synced finish, the second kills git and exits.
+func watchSyncSignals() (interrupted func() bool, stop func()) {
+	sigs, stopSigs := notifySignals()
+	syncOwnsSignals.Store(true)
+	var seen atomic.Bool
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			select {
+			case <-sigs:
+				if !seen.Swap(true) {
+					log.Println("sync: interrupted: finishing this repo (press again to stop now)")
+					continue
+				}
+				proc.KillAll() // git leads its own group: Ctrl-C does not reach it
+				exitFn(130)
+				return
+			case <-done:
+				return
+			}
+		}
+	}()
+	return seen.Load, func() {
+		close(done)
+		<-finished
+		syncOwnsSignals.Store(false)
+		stopSigs()
+	}
+}

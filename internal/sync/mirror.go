@@ -42,6 +42,15 @@ type Roots struct {
 	Owns func(folder string) bool
 
 	readOnly bool // the host never commits: a pulled note wins over the one here
+
+	miss func(error) // if set, told of a note that was passed over (see Loop.Once)
+}
+
+// note passes a failure that does not stop the walk on to miss.
+func (r Roots) note(err error) {
+	if r.miss != nil {
+		r.miss(err)
+	}
 }
 
 // owns reports whether the repo may touch folder.
@@ -108,9 +117,11 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 	defer func() {
 		if unreadable > 0 {
 			log.Printf("reconcile: %d note(s) in the Claude tree cannot be read; left as they are", unreadable)
+			r.note(fmt.Errorf("%d note(s) in the Claude tree cannot be read", unreadable))
 		}
 		if pendingCT > 0 {
 			log.Printf("reconcile: %d file(s) hold ciphertext this host cannot read; left pending", pendingCT)
+			r.note(fmt.Errorf("%d file(s) left pending: %w", pendingCT, errPendingCiphertext))
 		}
 	}()
 	if manifest == nil {
@@ -202,6 +213,7 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 				// Not in manifest → new from another PC.
 				err := replaceNote(r, hash, name, func() noteText { return noteText{} }, noteText{true, mBytes})
 				if errors.Is(err, errNoteChanged) {
+					r.note(err)
 					continue // written here just now: the next Reconcile compares it
 				}
 				if err != nil {
@@ -224,6 +236,7 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 				if !conflict {
 					err := replaceMerged(r, hash, name, cBytes, nil, []byte(merged))
 					if errors.Is(err, errNoteChanged) {
+						r.note(err)
 						continue // edited just now: the next Reconcile compares it
 					}
 					if err != nil {

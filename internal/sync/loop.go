@@ -62,6 +62,8 @@ type Loop struct {
 	ctx        context.Context // Run's ctx; housekeeping derives its timeout from it
 	expiryOnce sync.Once
 	waiting    bool // the last key check that gave an answer said keyless
+	collect    bool // Once is running: record in missed what the cycle passes over
+	missed     []error
 }
 
 // errRekeyUnfinished ends a cycle on a repo whose rekey-pq is unfinished.
@@ -94,22 +96,10 @@ type recovery struct{ err error }
 // Run blocks until ctx is canceled. Returns the first fatal error or nil
 // when ctx ends. Recoverable errors (transient git failures) are logged.
 func (l *Loop) Run(ctx context.Context) error {
-	l.ctx = ctx
-	if l.Branch == "" {
-		l.Branch = "main"
+	repo, roots, err := l.prepare(ctx)
+	if err != nil {
+		return err
 	}
-	if l.Hostname == "" {
-		h, _ := os.Hostname()
-		l.Hostname = h
-	}
-
-	repo := gitwt.New(l.Cfg.SyncDir)
-	if !repo.IsRepo() {
-		return fmt.Errorf("sync dir %s is not a git repo — run `claude-memsync init` first", l.Cfg.SyncDir)
-	}
-
-	mirrorProjects := filepath.Join(l.Cfg.SyncDir, "projects")
-	roots := Roots{Claude: l.Cfg.ClaudeProjectsDir, Mirror: mirrorProjects, Owns: l.Owns}
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -137,34 +127,7 @@ func (l *Loop) Run(ctx context.Context) error {
 
 	pendingLocal := false
 
-	// Initial sync at startup: reconcile local with mirror (using manifest
-	// to detect deletes that happened while the daemon was off), then flush.
-	manifest, err := LoadManifest(l.Cfg.SyncDir)
-	if err != nil {
-		l.logln("load manifest (continuing without delete detection):", newPathGuard(l.Cfg).Err(err))
-		manifest = NewManifest()
-	}
-	// What a crash left behind is undone before Reconcile compares the trees: a
-	// stopped rebase or merge holds conflict markers, and the parked mirror
-	// copies of an unfinished park differ from the Claude ones.
-	if !l.held() && l.startCycle(repo, roots) {
-		if err := l.reconcile(roots, manifest); err != nil {
-			l.logln("initial reconcile:", newPathGuard(l.Cfg).Err(err))
-		}
-	}
-	if err := l.flush(repo, roots, true); err != nil {
-		if !alreadyLogged(err) { // already logged
-			l.logln("initial flush:", newPathGuard(l.Cfg).Err(err))
-		}
-		if l.OnFlush != nil {
-			l.OnFlush(true, err)
-		}
-	} else if l.OnFlush != nil {
-		l.OnFlush(true, nil)
-	}
-	l.noticeKeyless(repo) // a start on hold has not asked yet
-	l.refreshManifest(roots)
-	l.rebuildDistilledIndex()
+	l.firstCycle(repo, roots) // it logs and reports its own failures
 
 	for {
 		select {
@@ -220,6 +183,64 @@ func (l *Loop) Run(ctx context.Context) error {
 	}
 }
 
+// prepare fills in the defaults and opens the sync repo and the two trees.
+func (l *Loop) prepare(ctx context.Context) (*gitwt.Repo, Roots, error) {
+	l.ctx = ctx
+	if l.Branch == "" {
+		l.Branch = "main"
+	}
+	if l.Hostname == "" {
+		h, _ := os.Hostname()
+		l.Hostname = h
+	}
+
+	repo := gitwt.New(l.Cfg.SyncDir)
+	if !repo.IsRepo() {
+		return nil, Roots{}, fmt.Errorf("sync dir %s is not a git repo — run `claude-memsync init` first", l.Cfg.SyncDir)
+	}
+
+	mirrorProjects := filepath.Join(l.Cfg.SyncDir, "projects")
+	return repo, Roots{Claude: l.Cfg.ClaudeProjectsDir, Mirror: mirrorProjects, Owns: l.Owns, miss: l.miss}, nil
+}
+
+// firstCycle is the sync at startup, which is all of Once: reconcile local with
+// mirror (using manifest to detect deletes that happened while the daemon was
+// off), then flush. It returns the flush's error.
+func (l *Loop) firstCycle(repo *gitwt.Repo, roots Roots) error {
+	manifest, err := LoadManifest(l.Cfg.SyncDir)
+	if err != nil {
+		l.logln("load manifest (continuing without delete detection):", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("load manifest: %w", err))
+		manifest = NewManifest()
+	}
+	// What a crash left behind is undone before Reconcile compares the trees: a
+	// stopped rebase or merge holds conflict markers, and the parked mirror
+	// copies of an unfinished park differ from the Claude ones.
+	if l.held() {
+		l.missHeld()
+	} else if !l.startCycle(repo, roots) {
+		l.miss(errors.New("the repo could not be reconciled: it may not sync now, or an earlier cycle is unfinished (see the log)"))
+	} else if err := l.reconcile(roots, manifest); err != nil {
+		l.logln("initial reconcile:", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("initial reconcile: %w", err))
+	}
+	flushErr := l.flush(repo, roots, true)
+	if flushErr != nil {
+		if !alreadyLogged(flushErr) { // already logged
+			l.logln("initial flush:", newPathGuard(l.Cfg).Err(flushErr))
+		}
+		if l.OnFlush != nil {
+			l.OnFlush(true, flushErr)
+		}
+	} else if l.OnFlush != nil {
+		l.OnFlush(true, nil)
+	}
+	l.noticeKeyless(repo) // a start on hold has not asked yet
+	l.refreshManifest(roots)
+	l.rebuildDistilledIndex()
+	return flushErr
+}
+
 // reconcile is Reconcile, except on a read-only host, where notes only flow
 // from the mirror into the Claude tree.
 func (l *Loop) reconcile(roots Roots, m *Manifest) error {
@@ -262,6 +283,7 @@ func (l *Loop) keyless(repo *gitwt.Repo) bool {
 	}
 	if err != nil {
 		log.Println("encryption: key check failed:", err)
+		l.miss(fmt.Errorf("encryption: key check failed: %w", err))
 	} else {
 		l.waiting = false
 	}
@@ -549,6 +571,7 @@ func (l *Loop) handleEvent(watcher *fsnotify.Watcher, roots Roots, ev fsnotify.E
 // early — skipping the full pull/push churn that dominates idle ticks.
 func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err error) {
 	if l.held() {
+		l.missHeld()
 		return nil
 	}
 	if l.rekeyHold(repo) {
@@ -590,6 +613,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		if settled {
 			if rerr := recordHead(repo); rerr != nil {
 				l.logln("record synced head:", g.Err(rerr))
+				l.miss(fmt.Errorf("record synced head: %w", rerr))
 			}
 		}
 	}()
@@ -606,6 +630,10 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		// Unreviewed recipients stop commits and pushes; pulling goes on.
 		if err != nil && !errors.Is(err, agecrypt.ErrRecipientsUnreviewed) {
 			return fmt.Errorf("commit: %w", err)
+		}
+		l.miss(err)
+		if l.collect && denylistBlocks(l.Cfg) {
+			l.miss(ErrDenylistBlocked)
 		}
 	}
 
@@ -663,6 +691,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		} else {
 			// Don't propagate first-time failure (no upstream yet); push will create it.
 			l.logln("pull:", g.Err(err))
+			l.missPull(repo, err)
 		}
 	}
 	clearPullMark(repo)
@@ -693,6 +722,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 			if !errors.Is(err, errPendingCiphertext) { // not a failure: the rest of the cycle goes on
 				return fmt.Errorf("propagate: %w", err)
 			}
+			l.miss(err)
 		}
 	}
 	if conflictErr != nil {
@@ -703,6 +733,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		return nil // pulled and propagated; a read-only host never pushes
 	}
 	if l.PushAllowed != nil && !l.PushAllowed() {
+		l.miss(errors.New("pushing is stopped by the private-only check; commits stay local"))
 		return nil
 	}
 	logUnreviewed(repo)
@@ -826,6 +857,7 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 			kept++
 		} else if err != nil {
 			log.Printf("propagate %s: %v", g.Path(path), g.Err(err))
+			roots.note(g.PathErr("propagate", path, err))
 		}
 	}
 	for i := 0; i < len(fields); {
@@ -870,6 +902,7 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 				pending++
 			} else if err != nil {
 				log.Printf("propagate %s: %v", g.Path(path), g.Err(err))
+				roots.note(g.PathErr("propagate", path, err))
 			}
 		}
 	}
@@ -922,10 +955,12 @@ func (l *Loop) refreshManifest(roots Roots) {
 	m, err := BuildFromClaudeTreeOwned(roots.Claude, roots.Owns)
 	if err != nil {
 		l.logln("build manifest:", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("build manifest: %w", err))
 		return
 	}
 	if err := m.Save(l.Cfg.SyncDir); err != nil {
 		l.logln("save manifest:", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("save manifest: %w", err))
 	}
 }
 

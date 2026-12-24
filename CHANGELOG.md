@@ -6,6 +6,10 @@ candidate** (useful on its own; not proposed upstream yet), or **ported from
 upstream** (a fix upstream made first). Versions before the
 fork are upstream's own releases.
 
+## Unreleased
+
+- **`claude-memsync sync --once` syncs one time without the service**: for a host without it, or for a timer. It pulls and pushes every repo of the host (or one, with `--repo` or `--config`) after the checks of a service start, prints one line per repo and exits 0 only when each is level with its remote; what the service would log and retry is a failure. A repo the service holds is left to it. *Upstream candidate.*
+
 ## v0.5.0-ev.3 (2026-12-24)
 
 - **A pulled change no longer replaces a note you just wrote**: a note edited in `~/.claude` while a pull ran, or whose edit the daemon had not seen yet, was overwritten when another PC had changed the same note, and deleted when that PC had deleted or renamed it, with no copy kept. Now a note there is replaced or deleted only if it is still the version last synced. Otherwise it stays, the incoming version is merged into a `MEMORY.md` when that is clean, else kept as `.from-remote-*` next to the mirror copy, and the log gives the count. A read-only host still takes the repo's version, and first keeps the text it replaces in `.state/replaced`; so does a merge that would drop a line written here and not committed yet. One note that cannot be read no longer stops the others, and is not taken for deleted. *Upstream candidate.*
