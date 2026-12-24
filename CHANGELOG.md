@@ -2,7 +2,8 @@
 
 Changes this fork makes to upstream `claude-utils`, newest first. Each entry is
 marked **fork-only** (tied to this fork's layered `mem-*` model) or **upstream
-candidate** (useful on its own; not proposed upstream yet). Versions before the
+candidate** (useful on its own; not proposed upstream yet), or **ported from
+upstream** (a fix upstream made first). Versions before the
 fork are upstream's own releases.
 
 ## Unreleased

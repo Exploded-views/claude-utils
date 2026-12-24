@@ -3,8 +3,9 @@
 `.github/workflows/fork-ci.yml` is **fork-only**. It is not part of upstream
 `claude-utils` and is never proposed there. Every job carries
 `if: github.repository_owner != 'MarimerLLC'`, so if the file were merged
-upstream it would still not run there. Upstream's `ci.yml` is
-untouched. Enable Actions on the fork for it to run.
+upstream it would still not run there. Upstream's `ci.yml`
+stays, with small fork changes (pinned actions, a check that the reference is
+current). Enable Actions on the fork for it to run.
 
 It runs on push for `main` and `integ/**`, on pull requests into `main` and
 `integ/**` (opened, synchronize, reopened, ready_for_review), and on manual

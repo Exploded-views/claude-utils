@@ -27,8 +27,8 @@ repos, you decide which machine gets to see which notes at all.
 - **One memory everywhere.** Your notes go out seconds after Claude writes them, and your other
   machines look for news once an hour (you can shorten that). `claude-memmerge` merges
   `MEMORY.md` by section, so two machines that add sections or list entries to the same
-  project end up with both sets. It carries Claude's memory folders, not your `CLAUDE.md`,
-  settings or skills.
+  project end up with both sets. Only Claude's memory folders are synced, not your
+  `CLAUDE.md`, settings or skills.
 - **Private by design.** `init --encrypt` encrypts every note with
   [age](https://age-encryption.org), using hybrid post-quantum keys (ML-KEM-768 + X25519) by
   default. A new machine can read nothing until you compare its fingerprint and accept it.
@@ -70,7 +70,7 @@ None has been proposed upstream.
 | Session notices | `changes --hook` tells a running Claude Code session which notes changed on another machine | Upstream candidate |
 | Safer operation | Foreign-writer guard, GitHub App and token-command auth, renamed-remote aliases, pinned releases with `SHA256SUMS` | Upstream candidate |
 | Layered `mem-*` repos | Repo kinds (personal, project, infra, client, coordination), home-folder routing, a client boundary that routing cannot cross by accident | Fork-only |
-| Private repos only | Opt-in (`init --private-only`): `mem-*` name allowlist, visibility verified at creation and re-checked hourly, `doctor` with a daily timer | Fork-only |
+| Private repos only | Opt-in with `init --private-only` (`repo create` and `doctor` always check): `mem-*` name allowlist, visibility verified at creation and re-checked hourly, `doctor` with a daily timer | Fork-only |
 | Related projects | Read-only copies of related repos and a session-start index, with suggestions from this host's own history | Fork-only |
 | Host lifecycle | Host labels on keys, `host list`, `host retire`, read-only members, expiry dates | Fork-only |
 | Host bootstrap | `scripts/bootstrap.sh`: repos, deploy keys, routes, init and join requests in one pass, dry run first, or as one paste prompt | Fork-only |
@@ -172,15 +172,19 @@ claude-memsync recipients accept --yes
 ```
 
 From then on both machines sync on their own: a change goes out after a few seconds, and
-each machine looks for the others' changes once an hour. For a shorter wait, set
-`pullIntervalSec` in `~/.claudesync/config.json` and restart the daemon
-(`claude-memsync stop`, then `start`). On a Linux server, run `loginctl enable-linger` once,
-so that the daemon keeps running after you log out. Don't share one sync repo between this
-fork and upstream's tool. A Claude session that is already open doesn't see new notes by
-itself; the `memory-notices` plugin tells it (see [plugins/memory-notices](plugins/memory-notices)).
+each machine looks for the others' changes once an hour.
 
-Leave out `--encrypt` for
-upstream's plain-text behaviour; the steps then end at `install` and `start` on
+- **A shorter wait:** set `pullIntervalSec` in `~/.claudesync/config.json` and restart the
+  daemon (`claude-memsync stop`, then `start`).
+- **On a Linux server:** run `loginctl enable-linger` once, so that the daemon keeps running
+  after you log out.
+- **Sessions that are already open** don't see new notes by themselves. The `memory-notices`
+  plugin tells them: `claude plugin marketplace add <clone of this repo>`, then
+  `claude plugin install memory-notices@claude-utils`. How it works:
+  [Telling a running session what changed](docs/claude-memsync.md#telling-a-running-session-what-changed).
+- **Don't share one sync repo** between this fork and upstream's tool.
+
+Leave out `--encrypt` for upstream's plain-text behaviour; the steps then end at `install` and `start` on
 each machine.
 
 For several repos per host, a GitHub org with private-only checks, and the
@@ -217,8 +221,10 @@ flowchart TB
   merged: when another note differs on both sides, your Claude copy is kept and
   the remote copy is saved in the sync work tree as `<name>.from-remote-<random>`.
 - If two machines commit changes to the same lines of a file, syncing of that repo stops
-  until you resolve it by hand. Nothing is overwritten; see
-  [Rebase conflicts](docs/claude-memsync.md#rebase-conflicts).
+  until you resolve it by hand, and both versions are kept; see
+  [Rebase conflicts](docs/claude-memsync.md#rebase-conflicts). The exception is a list
+  entry in `MEMORY.md` that both machines edited: one version wins, and the other is only
+  in the git history.
 - File names, sizes, commit times and the recipients' public keys stay visible
   to the git host. [docs/security.md](docs/security.md) lists what is and is
   not protected.
