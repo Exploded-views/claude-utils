@@ -573,6 +573,12 @@ func listKey(line string) string {
 // unless the other side edited it: every line it still has for that entry was
 // in base. An edited entry stays. An empty base drops nothing.
 //
+// A side deletes only while it still holds at least one entry that base had,
+// edited or not. A list that was emptied, rewritten as text, replaced or cut
+// off altogether has deleted nothing: lost notes are worse than entries that
+// come back. So the only entry of a list comes back when it is deleted while
+// the other side changes that list.
+//
 // With either, the order doesn't depend on which side is ours (see
 // placeByBase); without it, or when a side moved entries, ours comes first.
 func mergeList(base, ours, theirs string, drop, either bool) string {
@@ -601,6 +607,14 @@ func mergeList(base, ours, theirs string, drop, either bool) string {
 		if fromOurs {
 			other = theirsLines
 		}
+		// Whether the other side can have deleted anything: it has to hold
+		// an entry of base still.
+		deletes := false
+		for k := range other {
+			if drop && baseLines[k] != "" {
+				deletes = true
+			}
+		}
 		for _, l := range strings.Split(s, "\n") {
 			t := strings.TrimSpace(l)
 			if t == "" {
@@ -608,7 +622,7 @@ func mergeList(base, ours, theirs string, drop, either bool) string {
 			}
 			k := listKey(l)
 			// The other side removed the entry: a line as in base goes too.
-			if drop && inBase[t] && other[k] == "" {
+			if deletes && inBase[t] && other[k] == "" {
 				continue
 			}
 			if seen[k] {

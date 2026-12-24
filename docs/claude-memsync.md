@@ -216,6 +216,10 @@ commits.
   - An entry stays deleted when one PC removed it and the other left it as it
     was. If the other PC edited it, the edited entry stays. With no common base
     nothing counts as deleted.
+  - A PC's deletions count only while its list still holds at least one entry of
+    the common older version. A list that was emptied, rewritten as text,
+    replaced or cut off deletes nothing. So the only entry of a list comes back
+    when one PC deletes it while the other changes that list.
   - Entries both PCs added at one place get the same order on either PC. When a
     PC moved entries, or there is no common base, the merging PC's order is kept.
   - Text after the list, an entry over several lines or a nested list is not
