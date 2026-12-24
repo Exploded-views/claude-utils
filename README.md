@@ -225,8 +225,12 @@ flowchart TB
 - If two machines commit changes to the same lines of a file, syncing of that repo stops
   until you resolve it by hand, and both versions are kept; see
   [Rebase conflicts](docs/claude-memsync.md#rebase-conflicts). The exception is a list
-  in `MEMORY.md` with no title or text above it: when both machines edited the same
-  entry, one version wins, and the other is dropped.
+  in `MEMORY.md` that stands directly under its `##` heading or at the top of the file:
+  when both machines edited the same entry, one version wins, and the other is dropped.
+  With a `# Title` or a line of text above the list, the sync stops as usual.
+- A list entry that is missing on one machine counts as deleted there. So when a
+  `MEMORY.md` was cut off by accident, the entries after the cut go on the other machines
+  too; the older text is in the git history of the sync folder.
 - File names, sizes, commit times and the recipients' public keys stay visible
   to the git host. [docs/security.md](docs/security.md) lists what is and is
   not protected.
@@ -271,10 +275,8 @@ budget archives test the release's own binaries. `v0.5.0-ev.2` adds fixes, among
 own git config can no longer run a program through memsync's git calls. The
 [CHANGELOG](CHANGELOG.md#v050-ev2-2026-11-01) says how to upgrade.
 
-**Known in this release:** a merge can drop a section whose `##` heading stands twice in the same
-`MEMORY.md`, and can undo an edit to a list entry. Both are fixed on
-`integ/next` and not released yet, along with a `status` that says when the secret scrub
-holds notes back. In progress: finishing a join on the new machine across all your repos in
+**Known in `v0.5.0-ev.2`, fixed in `v0.5.0-ev.3`:** a merge can drop a section whose `##`
+heading stands twice in the same `MEMORY.md`, and can undo an edit to a list entry. In progress: finishing a join on the new machine across all your repos in
 one step, and JSON output for `doctor`.
 
 Each release's changes are in the [CHANGELOG](CHANGELOG.md). Open work is in
