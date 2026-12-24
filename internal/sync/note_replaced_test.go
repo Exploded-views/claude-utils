@@ -499,6 +499,17 @@ func TestNoteReplaced_ALineTheMergeDrops(t *testing.T) {
 					t.Errorf("%q is gone, no copy anywhere", s)
 				}
 			}
+			// Not only in a git object that no commit reaches: git prunes those.
+			kept, _ := filepath.Glob(filepath.Join(f.repo.Dir, ".state", "replaced", "p1", "MEMORY.md.*"))
+			if len(kept) != 1 {
+				t.Fatalf("kept copies: %q, want one", kept)
+			}
+			if b, _ := os.ReadFile(kept[0]); !strings.Contains(string(b), second) {
+				t.Error("the kept copy lacks the dropped line")
+			}
+			if got, _ := f.claudeCopy("MEMORY.md"); !strings.Contains(got, "(t.md) there") {
+				t.Error("setup: nothing was merged")
+			}
 		})
 	}
 }
