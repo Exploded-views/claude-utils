@@ -1072,7 +1072,8 @@ validate_flags
 [ -z "$PREBUILT_DIR" ] || BUILD_FROM_SOURCE=0   # installing given binaries: no clone, no build, no Go
 check_prereqs
 validate_flags2
-if [ "$DELETE_TOKEN_FILE" -eq 1 ]; then
+if [ -n "$CHECK_APP$CHECK_APP_ID$CHECK_KEY_FILE" ]; then check_key_pause; fi
+if [ "$DELETE_TOKEN_FILE" -eq 1 ]; then   # after the pause, which leaves the token file for the next run
   check_token_file
   if [ "$DRY_RUN" -eq 1 ]; then
     say "dry run: the org token file would be deleted on a real run"   # a dry run changes nothing
@@ -1084,7 +1085,6 @@ if [ -n "$ORG_APP" ]; then
   case "$HOME" in *[[:space:]\'\"\\]*) die "--org-app needs a HOME without spaces or quotes (the token command is passed as one string)" ;; esac
   ORG_TOKEN_CMD="$HOME/.local/bin/claude-memsync app-token --app $ORG_APP"
 fi
-if [ -n "$CHECK_APP$CHECK_APP_ID$CHECK_KEY_FILE" ]; then check_key_pause; fi
 ORG_TOKEN_ARGV=()
 if [ -n "$ORG_TOKEN_CMD" ]; then
   while IFS= read -r -d '' a; do ORG_TOKEN_ARGV+=("$a"); done < <(split_args nul "$ORG_TOKEN_CMD")
@@ -1488,44 +1488,58 @@ $ws" seen="" checkouts
 # is not answered is said to be open, never taken for "not there".
 repo_outlook() {
   { set +x; } 2>/dev/null
-  local name="${R_NAMES[$1]}" out
-  if done_p "init.${R_KEYS[$1]}"; then printf 'already set up on this host'; return 0; fi
+  local name="${R_NAMES[$1]}" key="${R_KEYS[$1]}" out v
   if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name" 2>&1)"; then
-    if printf '%s' "$out" | grep -qiE 'not found|404'; then printf 'would create'; else printf 'not checked: GitHub did not say whether it exists'; fi
+    if ! printf '%s' "$out" | grep -qF 'HTTP 404'; then printf 'not checked: GitHub did not say whether it exists'
+    elif done_p "init.$key"; then printf 'likely to fail: it was set up on this host, but the org token sees no such repo now'
+    else printf 'would create: the org token sees no such repo'; fi
     return 0
   fi
+  v="$(printf '%s' "$out" | python3 -I -c "$G_PY_PRIVATE")" || v=""
+  case "$v" in
+    PRIVATE) ;;
+    NOTPRIVATE) printf 'will fail: it is not private'; return 0 ;;
+    *) printf 'not checked: cannot tell whether it is private'; return 0 ;;
+  esac
+  if done_p "init.$key"; then printf 'already set up on this host'; return 0; fi
   if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name/contents" 2>&1)"; then
     if printf '%s' "$out" | grep -qi 'repository is empty'; then printf 'would set up: it exists and is empty'; else printf 'not checked: it exists, but its files cannot be read'; fi
     return 0
   fi
-  printf '%s' "$out" | python3 -I -c '
+  v="$(printf '%s' "$out" | python3 -I -c '
 import json, sys
 try:
     names = {e["name"] for e in json.load(sys.stdin)}
 except Exception:
-    print("not checked: it exists, but its file list cannot be understood", end="")
+    print("not checked: it exists, but its file list cannot be understood")
     sys.exit(0)
 if ".age-recipients" not in names:
-    print("will fail: it holds files but no .age-recipients", end="")
-elif names <= {".age-recipients", ".gitattributes", ".gitignore"}:
-    print("likely to fail: another host set it up but has pushed no notes yet", end="")
+    print("will fail: it holds files but no .age-recipients")
+elif names <= {".age-recipients", ".gitattributes", ".gitignore", "joins"}:
+    print("likely to fail: another host set it up but has pushed no notes yet")
 else:
-    print("would join: a member host has to accept", end="")'
+    print("would join: a member host has to accept")')" || v="not checked: it exists, but its file list cannot be understood"
+  # begun here and interrupted: the host that set it up may be this one
+  case "$v" in would\ join*|likely*) ! done_p "initing.$key" || v="would try again: an earlier run on this host was interrupted" ;; esac
+  printf '%s' "$v"
 }
 
 # plan_outlooks: R_OUTLOOK for every repo. The token is read once and held in a
-# variable: a dry run writes nothing, and a token command may ask a human.
+# variable: a dry run writes nothing, and a token command may ask a human. The
+# token of an app is not read at all: that would mint one, which is a change.
 R_OUTLOOK=()
 plan_outlooks() {
   { set +x; } 2>/dev/null
-  local i t="" why=""
-  if [ -n "$ORG_APP" ] && [ ! -x "$BIN/claude-memsync" ]; then   # fs-ok: positive test: false leaves the repos unchecked, and says so
-    why="not checked: the org token comes from the app, after the build"
+  local i v t="" why=""
+  if [ -n "$ORG_APP" ]; then
+    why="not checked: the org token comes from the app, and a dry run does not mint one"
   elif ! t="$(org_token)" || [ -z "$t" ]; then
     why="not checked: cannot read the org token"
   fi
   for i in "${!R_KEYS[@]}"; do
-    if [ -n "$why" ]; then R_OUTLOOK+=("$why"); else R_OUTLOOK+=("$(repo_outlook "$i" "$t")"); fi
+    v="$why"
+    [ -n "$v" ] || v="$(repo_outlook "$i" "$t")" || v=""
+    R_OUTLOOK+=("${v:-not checked: the look at GitHub failed}")
   done
   t=""
 }

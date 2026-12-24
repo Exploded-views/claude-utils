@@ -62,7 +62,7 @@ Paste one into a Claude Code session on the new host after replacing every `<pla
 | `CHECK_APP_ID` | numeric App ID of `memsync-check` |
 | `CHECK_KEY_FILE` | absolute path of this host's own `memsync-check` private key, mode 0600 (see below) |
 
-The admin entry is added to `apps.json` for the run only and removed when the script exits. The check key stays: the daemon's hourly private-only re-check mints from it. If the check key file is not there yet the script pauses with exit 3 and prints how to create it (GitHub, Settings, Developer settings, GitHub Apps, `memsync-check`, "Generate a private key"; copy the `.pem` to the path; `chmod 600`; delete the download); do that and run the same command again.
+The admin entry is added to `apps.json` for the run only and removed when the script exits. The check key stays: the daemon's hourly private-only re-check mints from it. If the check key file is not there yet the script pauses with exit 3 and prints how to create it (GitHub, Settings, Developer settings, GitHub Apps, `memsync-check`, "Generate a private key"; copy the `.pem` to the path; `chmod 600`; delete the download); do that and run the same command again. A `--dry-run` does not pause there: its plan names the missing file.
 
 ### (a) Homelab host
 
@@ -380,7 +380,7 @@ scripts/bootstrap.sh --host <label> --role <role> --org <org> --recovery-recipie
                      [--dry-run] [--yes]
 ```
 
-`--org-app-id` with `--org-app-key-cmd` adds the admin app's `apps.json` entry (a key command, never a key file) for the run and removes it when the script exits, whether it succeeded or not. An existing entry of that name is never replaced: the script refuses instead. `--check-app` needs `--check-app-id` and `--check-key-file`; see step 7b. If the check key file does not exist yet, the script exits 3 (paused) right after the prerequisite checks, before anything is changed, and prints how to create it.
+`--org-app-id` with `--org-app-key-cmd` adds the admin app's `apps.json` entry (a key command, never a key file) for the run and removes it when the script exits, whether it succeeded or not. An existing entry of that name is never replaced: the script refuses instead. `--check-app` needs `--check-app-id` and `--check-key-file`; see step 7b. If the check key file does not exist yet, the script exits 3 (paused) right after the prerequisite checks, before anything is changed, and prints how to create it. A `--dry-run` goes on, and its plan names the missing file.
 
 `--delete-org-token-file` is valid only with `--org-token-file <path>` (otherwise exit 2). The file must be absolute, a plain file (not a symlink), mode 0600, owned by you, with one hard link, or the script refuses and leaves it alone. The token is read from it as before, never printed and never copied anywhere else; on every exit path (success, error, a signal) an exit trap deletes the file with `shred -u`, or overwrites it and removes it where `shred` is not installed. A `--dry-run` never deletes it (a dry run changes nothing); it prints `dry run: the org token file would be deleted on a real run`, so the same token serves the dry run and the real run.
 
@@ -412,13 +412,14 @@ Unknown roles are refused. No `mem-client-*` or `mem-orch-*` repo can be created
 1a2. `--host` is the host's label: 1-32 characters of `a-z`, `0-9` and `-`, starting with a letter or digit (checked before anything is created). Every `init` gets `--host-label <label>`, so the first host of a new repo has `# host:<label>` on its recipient line, and the owner's recovery key goes in with `--recovery-recipient` (marked `# recovery` and saved as `recoveryRecipients`, the only recipient `join accept` lets go unlabelled). `--org` equal to a keep-out owner is refused. The script refuses to run under `bash -x` / `SHELLOPTS=xtrace`, which would print the org token. `--org-token-cmd` is split with the same shell-style quoting as claude-memsync (double and single quotes group, nothing is expanded).
 1b. Org scope (checked separately for the ambient gh login and for the org token; for `--org-app` the token's reach is the owners of `installation/repositories`): if the gh login can see orgs outside the allow list (the `--org` org alone, with no built-in extras; `--allow-org` adds more), a loud WARNING names them, calls out keep-out owners, and repeats in the plan and the summary. It proceeds, and only ever touches repos in `--org`.
 2. Plan: lists the repos to create, keys to add and routes. You type `yes`, or pass `--yes`. With `--dry-run` the script asks GitHub about each repo, with read calls only, and the plan says one of:
-   - `would create`: the repo is not there.
+   - `would create`: the org token sees no repo of that name. GitHub answers the same when a repo is there but the token may not see it; then the real run stops when it tries to create it.
    - `would set up`: it is there and empty.
    - `would join`: it holds a recipient list and notes; a member host has to accept the new host.
+   - `would try again`: an earlier run on this host was interrupted while it set the repo up.
    - `already set up on this host`: an earlier run did it.
-   - `likely to fail`: another host set it up but has pushed no notes yet. Let that host sync a note first, or leave the repo out with `--skip-project`.
-   - `will fail`: it holds files but no `.age-recipients`, so it is not an encrypted memory repo.
-   - `not checked`, with the reason: for example with `--org-app` before the first build, or when the token may not read the repo's files.
+   - `likely to fail`, with the reason: another host set it up but has pushed no notes yet (let that host sync a note first, or leave a project repo out with `--skip-project`); or it was set up on this host, but the token sees no such repo now.
+   - `will fail`, with the reason: it is not private, or it holds files but no `.age-recipients`, so it is not an encrypted memory repo.
+   - `not checked`, with the reason: always with `--org-app`, because a dry run does not mint a token; or when GitHub does not answer, or the token may not read the repo's files.
 3. Clone the pinned commit (from `--repo-url`, default `https://github.com/Exploded-views/claude-utils`) to `~/.local/src/claude-utils-<sha>`, verify `HEAD`, build `claude-memsync` and `claude-memmerge` into `~/.local/lib/claude-memsync/<sha>/`, symlink into `~/.local/bin`. With `--prebuilt-dir`: install the given binaries instead (see Usage); no clone, no build.
 4. (Per repo, in parallel, see `--jobs`.) Create missing repos with `gh repo create --private`, then require `private: true` and `visibility: private` from the API. Non `mem-*` names are refused.
 5. Deploy keys: `~/.ssh/<repo>_ed25519` (no passphrase, 0600), a `Host gh-<repo>` alias on ssh.github.com:443, GitHub's host key only if its fingerprint is `SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`, `gh repo deploy-key add ... -w -t <host>`, then `git ls-remote`. If the org has deploy keys disabled the script says how to enable them and stops.
