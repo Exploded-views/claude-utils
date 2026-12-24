@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -461,5 +462,153 @@ func TestNoteReplaced_IdentityAwayAndBack(t *testing.T) {
 				t.Error("the text written on this host is gone, no copy anywhere")
 			}
 		})
+	}
+}
+
+// A merge keeps one line per link and drops a second one without calling it a
+// conflict. A line written here that no merge result and no commit holds is
+// kept, whichever step merges.
+func TestNoteReplaced_ALineTheMergeDrops(t *testing.T) {
+	const list, first, second = "- [a](a.md) one\n", "- [h](h.md) first\n", "- [h](h.md) second\n"
+	for _, c := range []struct {
+		name string
+		run  func(t *testing.T, f *pullFixture)
+	}{
+		{"written while the pull runs", func(t *testing.T, f *pullFixture) {
+			duringPull(t, func() { f.write("MEMORY.md", list+first+second) })
+			f.otherEdit()
+		}},
+		{"written without its event, then the tick", func(t *testing.T, f *pullFixture) {
+			f.write("MEMORY.md", list+first+second)
+			f.loop.pullTick(f.repo, f.roots)
+		}},
+		{"held back by the scrub, then the pull", func(t *testing.T, f *pullFixture) {
+			f.write("MEMORY.md", list+first+second+"- token: "+fakeSecret()+"\n")
+			f.event("MEMORY.md")
+			f.otherEdit()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newPullFixture(t, map[string]string{"MEMORY.md": list, "other.md": "first other\n"})
+			captureLog(t)
+			f.loop.pullTick(f.repo, f.roots)
+			f.peerPush("MEMORY.md", list+"- [t](t.md) there\n")
+			c.run(t, f)
+			for _, s := range []string{first, second} {
+				if len(textAnywhere(t, f.repo, f.roots.Claude, s)) == 0 {
+					t.Errorf("%q is gone, no copy anywhere", s)
+				}
+			}
+		})
+	}
+}
+
+// The merge base is the version before the pull: an entry the other host
+// deleted does not come back with the one added here.
+func TestNoteReplaced_IndexEntryDeletedThereStaysDeleted(t *testing.T) {
+	const a, b, h = "- [a](a.md) one\n", "- [b](b.md) two\n", "- [h](h.md) here\n"
+	f := newPullFixture(t, map[string]string{"MEMORY.md": a + b, "other.md": "first other\n"})
+	captureLog(t)
+	f.loop.pullTick(f.repo, f.roots)
+	f.peerPush("MEMORY.md", a)
+	duringPull(t, func() { f.write("MEMORY.md", a+b+h) })
+	f.otherEdit()
+	if got, _ := f.claudeCopy("MEMORY.md"); got != a+h {
+		t.Errorf("MEMORY.md = %q, want %q", got, a+h)
+	}
+}
+
+// A read-only host commits nothing, so nothing may be merged into its mirror: it
+// would never follow the repo again.
+func TestReadOnly_IndexWrittenWhileThePullRuns(t *testing.T) {
+	const list, here = "- [a](a.md) one\n", "- [h](h.md) here\n"
+	f := newPullFixture(t, map[string]string{"MEMORY.md": list})
+	captureLog(t)
+	f.loop.Cfg.ReadOnly = true
+	f.loop.pullTick(f.repo, f.roots)
+	theirs := list + "- [t](t.md) there\n"
+	f.peerPush("MEMORY.md", theirs)
+	duringPull(t, func() { f.write("MEMORY.md", list+here) })
+	f.loop.pullTick(f.repo, f.roots)
+	f.loop.pullTick(f.repo, f.roots)
+	if got, _ := f.claudeCopy("MEMORY.md"); got != theirs {
+		t.Errorf("MEMORY.md = %q, want the repo's %q", got, theirs)
+	}
+	if len(textAnywhere(t, f.repo, f.roots.Claude, here)) == 0 {
+		t.Error("the text written here is gone, no copy anywhere")
+	}
+	if st := mustGit(t, f.repo, "status", "--porcelain"); strings.TrimSpace(st) != "" {
+		t.Errorf("the mirror of a read-only host is changed: %s", st)
+	}
+	// What an update replaces was the repo's own text: no copy of that.
+	f.peerPush("MEMORY.md", list)
+	f.loop.pullTick(f.repo, f.roots)
+	if kept, _ := filepath.Glob(filepath.Join(f.repo.Dir, ".state", "replaced", "p1", "*")); len(kept) != 1 {
+		t.Errorf("kept copies: %q, want one", kept)
+	}
+}
+
+// Copies set aside in the mirror are not notes.
+func TestPopulateClaude_LeavesCopiesSetAside(t *testing.T) {
+	f := newPullFixture(t, map[string]string{"n.md": "first text\n"})
+	writeRepoFile(t, f.repo, "projects/p1/memory/n.md.from-remote-0a", "aside\n")
+	if _, err := PopulateClaude(f.roots); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.claudeCopy("n.md.from-remote-0a"); ok {
+		t.Error("a copy set aside was put among the notes")
+	}
+}
+
+// A note that cannot be read is neither missing nor a reason to stop: the
+// others go on, and it is not taken for deleted.
+func TestUnreadableNoteDoesNotStopTheOthers(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("needs file modes that hold")
+	}
+	for _, readOnly := range []bool{false, true} {
+		name := "read-write"
+		if readOnly {
+			name = "read-only"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newPullFixture(t, map[string]string{"a.md": "a\n", "z.md": "z\n"})
+			captureLog(t)
+			f.loop.Cfg.ReadOnly = readOnly
+			p := filepath.Join(f.roots.Claude, "p1", "memory", "a.md")
+			writeMem(t, f.roots.Claude, "p1", "a.md", "changed\n")
+			if err := os.Remove(filepath.Join(f.roots.Claude, "p1", "memory", "z.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(p, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(p, 0o600) })
+			for range 3 { // the order of the notes is not fixed; the manifest lists a.md after the first
+				f.loop.pullTick(f.repo, f.roots)
+			}
+			if got, _ := f.claudeCopy("z.md"); got != "z\n" {
+				t.Errorf("the other note: %q", got)
+			}
+			if got := f.originFile("a.md"); got != "a\n" {
+				t.Errorf("the note that cannot be read is on origin as %q", got)
+			}
+		})
+	}
+}
+
+// Line ends git changed at checkout are not an edit for catch-up either.
+func TestCatchUp_LineEndsAreNoEdit(t *testing.T) {
+	f := newPullFixture(t, map[string]string{"n.md": "first text\n"})
+	captureLog(t)
+	f.loop.pullTick(f.repo, f.roots)
+	f.write("n.md", "first text\r\n")
+	f.peerPush("n.md", changedThere)
+	mustGit(t, f.repo, "pull", "-q", "origin", "main") // by hand
+	if err := f.loop.catchUp(f.repo, f.roots); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.claudeCopy("n.md"); got != changedThere {
+		t.Errorf("n.md = %q", got)
 	}
 }

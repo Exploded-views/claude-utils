@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -166,8 +167,7 @@ func TestAge_RemovedHostMirrorsNoEvent(t *testing.T) {
 	if err := a.flushRetry(); err != nil {
 		t.Fatal(err)
 	}
-	_ = k.loop.flush(k.repo, k.roots, true) // pulls the removal
-	k.waits("after the removal")
+	_ = k.loop.flush(k.repo, k.roots, true) // pulls the removal; the edits below come before another cycle
 	n, _ := os.ReadFile(k.mirror("n.md"))
 	o, _ := os.ReadFile(k.mirror("o.md"))
 	if len(n) == 0 || len(o) == 0 {
@@ -188,6 +188,7 @@ func TestAge_RemovedHostMirrorsNoEvent(t *testing.T) {
 	if got := k.claude("n.md"); got != "changed here\n" {
 		t.Errorf("the note on disk: %q", got)
 	}
+	k.waits("after the edits")
 }
 
 // daemon starts this host's loop as the service does and returns what each
@@ -371,5 +372,93 @@ func TestAge_DeleteWhileWaitingIsSharedAfterReadmission(t *testing.T) {
 	a.loop.pullTick(a.repo, a.roots)
 	if got := a.claude("o.md"); got != "" {
 		t.Errorf("the delete did not reach the member: %q", got)
+	}
+}
+
+// settle waits for a flush and then until none has followed for a while.
+func settle(t *testing.T, flushes chan error, what string) {
+	t.Helper()
+	awaitFlush(t, flushes, what)
+	for {
+		select {
+		case <-flushes:
+		case <-time.After(2 * time.Second):
+			return
+		}
+	}
+}
+
+// The same with the daemon running all the time and every cycle begun by an
+// edit: the first one after the admission shares the delete as well.
+func TestAge_DeleteWhileWaitingIsSharedByAnEditsCycle(t *testing.T) {
+	origin := ageEnv(t)
+	a := newAgeHost(t, origin, "aaa", true)
+	a.edit("n.md", "one\n")
+	a.edit("o.md", "two\n")
+	if err := a.flushRetry(); err != nil {
+		t.Fatal(err)
+	}
+	k := newAgeHost(t, origin, "kkk", false)
+	k.join(a)
+	k.loop.pullTick(k.repo, k.roots)
+	if k.claude("o.md") != "two\n" {
+		t.Fatal("setup: k has not got the note")
+	}
+	if err := agecrypt.RemoveRecipient(a.repo, k.rcpt); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.flushRetry(); err != nil {
+		t.Fatal(err)
+	}
+	flushes, stop := k.daemon(nil) // its first cycle pulls the removal
+	if err := os.Remove(filepath.Join(k.roots.Claude, "p1", "memory", "o.md")); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, flushes, "the delete's cycle")
+	if err := agecrypt.AddRecipient(a.repo, k.rcpt); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.flushRetry(); err != nil {
+		t.Fatal(err)
+	}
+	writeMem(t, k.roots.Claude, "p1", "k.md", "from k\n")
+	settle(t, flushes, "the cycle that brings the admission")
+	if err := agecrypt.AcceptRecipients(k.repo); err != nil {
+		t.Fatal(err)
+	}
+	writeMem(t, k.roots.Claude, "p1", "k2.md", "from k too\n")
+	settle(t, flushes, "the first cycle after the admission")
+	stop()
+	if got := k.claude("o.md"); got != "" {
+		t.Errorf("the deleted note is back: %q", got)
+	}
+	a.loop.pullTick(a.repo, a.roots)
+	if got := a.claude("o.md"); got != "" {
+		t.Errorf("the delete did not reach the member: %q", got)
+	}
+	if a.claude("k.md") != "from k\n" || a.claude("k2.md") != "from k too\n" {
+		t.Errorf("the notes written meanwhile did not reach the member: %q, %q", a.claude("k.md"), a.claude("k2.md"))
+	}
+}
+
+// A start on hold checks no key in its first cycle; an edit after the hold must
+// not be mirrored on a keyless host all the same.
+func TestAge_KeylessHostStartedOnHoldMirrorsNoEvent(t *testing.T) {
+	origin := ageEnv(t)
+	a := newAgeHost(t, origin, "aaa", true)
+	a.edit("seed.md", "seed\n")
+	if err := a.flushRetry(); err != nil {
+		t.Fatal(err)
+	}
+	k := newAgeHost(t, origin, "kkk", false)
+	writeMem(t, k.roots.Claude, "p1", "n.md", "early\n") // so that the folder is watched
+	var free atomic.Bool
+	flushes, stop := k.daemon(func() bool { return !free.Load() })
+	free.Store(true)
+	writeMem(t, k.roots.Claude, "p1", "n.md", "text of k\n")
+	awaitFlush(t, flushes, "flush after the edit")
+	stop()
+	if _, err := os.Stat(k.mirror("n.md")); err == nil {
+		t.Error("an edit was mirrored on a keyless host")
 	}
 }
