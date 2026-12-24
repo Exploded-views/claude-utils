@@ -794,3 +794,15 @@ func TestMerge_NestedListKeepsTheUnion(t *testing.T) {
 		t.Fatalf("got (%v) %q, want %q", conflict, got, want)
 	}
 }
+
+// A section with no list is merged as text, as before: two spaces at its end,
+// a line break in markdown, stay.
+func TestMerge_TextWithoutAListIsLeftAlone(t *testing.T) {
+	got, conflict := Merge(
+		lines("## S", "one", "two", "three"),
+		lines("## S", "ONE", "two", "three"),
+		lines("## S", "one", "two", "THREE  "))
+	if want := lines("## S", "ONE", "two", "THREE  "); conflict || got != want {
+		t.Fatalf("got (%v) %q, want %q", conflict, got, want)
+	}
+}
