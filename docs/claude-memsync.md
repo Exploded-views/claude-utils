@@ -206,10 +206,43 @@ commits.
   git via `.gitattributes` (`MEMORY.md merge=claude-memory-index`).
 - `MEMORY.md` edited on both PCs is merged by section on every cycle (Reconcile),
   not only at init. A merge that is clean is written to both sides. When it
-  conflicts, e.g. a section edited on one side only, which has no common base,
-  the `~/.claude` copy wins and the mirror copy is kept as
+  conflicts, e.g. a section of text edited on one side only, which has no common
+  base, the `~/.claude` copy wins and the mirror copy is kept as
   `<name>.from-remote-<random>`, once however often the same copy is set aside.
   Conflict markers are never written.
+- A list in a `MEMORY.md` section (or before the first section) is merged entry
+  by entry, also under a `# Title` or lines of text, which are merged apart, as
+  text. An entry is known by its first link, else by its whole line.
+  - An entry stays deleted when one PC removed it and the other left it as it
+    was. If the other PC edited it, the edited entry stays. With no common base
+    nothing counts as deleted. A deletion made while the daemon is not running
+    comes back, because the merge at its start has no common older version.
+  - A PC's deletions count only while its list still holds at least one entry of
+    the common older version. A list that was emptied, rewritten as text,
+    replaced or cut off altogether deletes nothing. So the only entry of a list
+    comes back when one PC deletes it while the other changes that list.
+  - A file cut in the middle looks like real deletions: the entries after the
+    cut go, and so do later sections that the other PC did not change.
+  - An empty `MEMORY.md` deletes nothing when both PCs changed the file: the
+    other PC's text is kept. When only one PC changed the file and emptied it,
+    git takes the empty file without asking the merge program (a known limit).
+  - To get text back after a cut or emptied file, look in the git history of the
+    sync folder. `git -C ~/.claudesync log --oneline -- <file>` lists the
+    versions and `git -C ~/.claudesync show <version>:<file>` prints one. In an
+    encrypted repo the stored versions are ciphertext: add `--textconv` to
+    `show`.
+  - Under a title or text, an entry that both PCs edited differently stops the
+    sync, as before, so that no text is lost.
+  - Entries both PCs added at one place get the same order on either PC. When a
+    PC moved entries, or there is no common base, the merging PC's order is kept.
+  - Text after the list, an entry over several lines or a nested list is not
+    merged this way: it is merged as text and can conflict. So is a list under a
+    title or text in which two different lines carry the same first link: both
+    in one version (the common older one too), or a new one from each PC. With
+    nothing above the list and a list in both versions, such lines are combined
+    and only one of them is kept; with an entry that both PCs edited, that of
+    the PC that merges. Nested items are combined there with nothing counted as
+    deleted.
 - Two PCs editing the same lines of the same committed file is rare in practice
   (each memory file has a unique filename per topic). When it happens the pull
   never leaves conflict markers in your files; see
