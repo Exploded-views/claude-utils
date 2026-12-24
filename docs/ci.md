@@ -19,7 +19,7 @@ number (per ref for push) and a newer run cancels the superseded one. There is n
 Upstream's `ci.yml` is still in the tree and also runs on the fork for `main`
 (push and pull request), alongside this workflow.
 
-Go is pinned to `1.27.2` (the dev container's toolchain), newer than the 1.25.0
+Go is pinned to `1.27.5` (the dev container's toolchain), newer than the 1.25.0
 floor in `go.mod`, so CI matches what a local run sees. Bump the workflow and the
 dev container together.
 

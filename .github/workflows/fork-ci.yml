@@ -44,7 +44,7 @@ jobs:
         with:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
-          go-version: '1.27.2'
+          go-version: '1.27.5'
       - name: go vet
         env:
           GOOS: ${{ matrix.goos }}
@@ -65,7 +65,7 @@ jobs:
         with:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
-          go-version: '1.27.2'
+          go-version: '1.27.5'
       - name: gofmt -l is empty
         run: |
           unformatted=$(gofmt -l .)
@@ -90,7 +90,7 @@ jobs:
         with:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
-          go-version: '1.27.2'
+          go-version: '1.27.5'
       # Floors in coverage-floors.json were measured this way (race on).
       - name: go test -race with coverage profile
         run: go test -race -coverprofile=cover.out ./...
@@ -133,7 +133,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.27.2'
+          go-version: '1.27.5'
       # CI=true lets the test write the runner's ~/Library/LaunchAgents.
       - name: generated plist has RunAtLoad and KeepAlive
         run: go test ./cmd/claude-memsync -run 'Plist|LaunchAgent'
@@ -218,7 +218,7 @@ jobs:
         with:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
-          go-version: '1.27.2'
+          go-version: '1.27.5'
       # The harness stubs gh, systemctl, claude, go and ssh-keyscan itself and
       # runs in a fake HOME. It needs git, python3 and ssh-keygen, all present
       # on ubuntu-latest, plus the real binaries it is told to use.
@@ -262,7 +262,7 @@ jobs:
         with:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
-          go-version: '1.27.2'
+          go-version: '1.27.5'
       # Runs scripts/package-release.sh (the script release.yml calls) for this
       # runner's own target and asserts: the archive holds the binaries,
       # LICENSE, README.md and scripts/bootstrap.sh; SHA256SUMS verifies; the
@@ -367,7 +367,7 @@ jobs:
         with:
           # Same toolchain as the dev container, newer than go.mod's 1.25.0 floor,
           # so CI sees what a local run sees. Bump both together.
-          go-version: '1.27.2'
+          go-version: '1.27.5'
       - name: regenerate and diff
         run: |
           sh scripts/gen-reference.sh
