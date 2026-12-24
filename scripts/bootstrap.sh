@@ -727,7 +727,7 @@ check_key_pause() {
       printf '  4. chmod 600 %s\n' "$f"
       printf '  5. Delete the download from wherever the browser put it.\n'
       printf '  6. Rerun the same command.\n'
-      [ "$DELETE_TOKEN_FILE" -eq 0 ] || printf 'The org token file %s is still there: the next real run deletes it. If there will be none, delete it yourself.\n' "$ORG_TOKEN_FILE"
+      [ "$DELETE_TOKEN_FILE" -eq 0 ] || printf 'The org token file %s is deleted now, as --delete-org-token-file asks: copy a new one before you rerun.\n' "$ORG_TOKEN_FILE"
     } >&2
     exit 3
   fi
@@ -1073,8 +1073,7 @@ validate_flags
 [ -z "$PREBUILT_DIR" ] || BUILD_FROM_SOURCE=0   # installing given binaries: no clone, no build, no Go
 check_prereqs
 validate_flags2
-if [ -n "$CHECK_APP$CHECK_APP_ID$CHECK_KEY_FILE" ]; then check_key_pause; fi
-if [ "$DELETE_TOKEN_FILE" -eq 1 ]; then   # after the pause, which leaves the token file for the next run
+if [ "$DELETE_TOKEN_FILE" -eq 1 ]; then
   check_token_file
   if [ "$DRY_RUN" -eq 1 ]; then
     say "dry run: the org token file would be deleted on a real run"   # a dry run changes nothing
@@ -1086,6 +1085,7 @@ if [ -n "$ORG_APP" ]; then
   case "$HOME" in *[[:space:]\'\"\\]*) die "--org-app needs a HOME without spaces or quotes (the token command is passed as one string)" ;; esac
   ORG_TOKEN_CMD="$HOME/.local/bin/claude-memsync app-token --app $ORG_APP"
 fi
+if [ -n "$CHECK_APP$CHECK_APP_ID$CHECK_KEY_FILE" ]; then check_key_pause; fi
 ORG_TOKEN_ARGV=()
 if [ -n "$ORG_TOKEN_CMD" ]; then
   while IFS= read -r -d '' a; do ORG_TOKEN_ARGV+=("$a"); done < <(split_args nul "$ORG_TOKEN_CMD")
@@ -1549,8 +1549,9 @@ confirm_plan() {
   [ "$DRY_RUN" -eq 0 ] || plan_outlooks
   step "Plan"
   org_banner
-  local i
-  [ "$CHECK_KEY_MISSING" -eq 0 ] || say "  the check key $CHECK_KEY_FILE does not exist yet: the real run pauses there (exit 3), before it changes anything, and says how to create it"
+  local i deletes=""
+  [ "$DELETE_TOKEN_FILE" -eq 0 ] || deletes="; that pause deletes the org token file too, so create the key first"
+  [ "$CHECK_KEY_MISSING" -eq 0 ] || say "  the check key $CHECK_KEY_FILE does not exist yet: the real run pauses there (exit 3), before it sets anything up, and says how to create it$deletes"
   say "  repos (private, in $ORG):"
   for i in "${!R_KEYS[@]}"; do say "    ${R_NAMES[$i]}  (key ${R_KEYS[$i]}, kind ${R_KINDS[$i]}; ${R_OUTLOOK[$i]:-created if missing})"; done
   say "  deploy keys (one per repo, titled '$HOST'):"
