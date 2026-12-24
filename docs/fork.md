@@ -146,7 +146,8 @@ instead; see [releases.md](releases.md).
 
 Open work, tracked as [GitHub issues](https://github.com/Exploded-views/claude-utils/issues).
 None of these is in a release. The rest of these docs describe `integ/next`, which can be
-ahead of the last release; "Unreleased" in the [CHANGELOG](../CHANGELOG.md) lists the difference.
+ahead of the last release; a section "Unreleased" in the [CHANGELOG](../CHANGELOG.md), when there
+is one, lists the difference.
 
 | Issue | What |
 |---|---|

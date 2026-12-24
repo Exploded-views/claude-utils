@@ -232,7 +232,8 @@ commits.
     encrypted repo the stored versions are ciphertext: add `--textconv` to
     `show`.
   - Under a title or text, an entry that both PCs edited differently stops the
-    sync, as before, so that no text is lost.
+    sync, as before, so that no text is lost. A `##` heading alone is not such a
+    title: directly under it, as at the top of the file, one version wins.
   - Entries both PCs added at one place get the same order on either PC. When a
     PC moved entries, or there is no common base, the merging PC's order is kept.
   - Text after the list, an entry over several lines or a nested list is not
