@@ -201,7 +201,7 @@ commits.
 
 - The daemon never edits files in `~/.claude/projects/...` while a write is in
   progress — it copies into the mirror first, then any inbound changes from a
-  `git pull` are written back atomically.
+  `git pull` are written back atomically (for the one small gap see below).
 - The custom merge driver is registered in the local repo config and invoked by
   git via `.gitattributes` (`MEMORY.md merge=claude-memory-index`).
 - `MEMORY.md` edited on both PCs is merged by section on every cycle (Reconcile),
@@ -216,8 +216,16 @@ commits.
   that is clean, else it is kept as `<name>.from-remote-<random>` next to the
   mirror copy, and the log says how many notes were left (`propagate: N note(s)
   changed here since the last sync left as they are`). The next cycle shares yours.
+  If a merge drops a line of yours, for example a second entry for the same link,
+  your text is first kept in `~/.claudesync/.state/replaced`.
+- The last look at a note and its replacement are two steps, normally well under a
+  millisecond apart: a text saved exactly between them, or written afterwards by a
+  program that already had the file open, is replaced without a copy.
 - While a host cannot decrypt its repo, the notes you write stay in `~/.claude` only
   and are not copied into the mirror; the first cycle after its admission shares them.
+  A version before v0.5.0-ev.3 did copy them. If such a host is still not admitted
+  after the upgrade, look at `git -C ~/.claudesync status` and move the new notes it
+  lists under `projects/` to another folder; the notes in `~/.claude` stay.
 - A list in a `MEMORY.md` section (or before the first section) is merged entry
   by entry, also under a `# Title` or lines of text, which are merged apart, as
   text. An entry is known by its first link, else by its whole line.

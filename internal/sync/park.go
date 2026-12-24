@@ -489,7 +489,7 @@ func keepIncoming(repo *gitwt.Repo, roots Roots, preRev, p string, saved []byte,
 			// cannot be read, fall through to the backup.
 			if perr == nil && !agecrypt.IsCiphertext(saved) && !agecrypt.IsCiphertext(incoming) {
 				if merged, conflict := merge.Merge(string(pb), string(saved), string(incoming)); !conflict {
-					err := replaceNote(roots, hash, name, func() noteText { return noteText{true, saved} }, noteText{true, []byte(merged)})
+					err := replaceMerged(roots, hash, name, saved, pb, []byte(merged))
 					if !errors.Is(err, errNoteChanged) {
 						return false, []byte(merged), err
 					}

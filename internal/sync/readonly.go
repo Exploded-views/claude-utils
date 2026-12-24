@@ -2,8 +2,10 @@ package sync
 
 import (
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ErrReadOnly is the refusal of every commit and push path on a read-only host.
@@ -13,13 +15,14 @@ var ErrReadOnly = errors.New("this host is read-only: it pulls notes but never c
 // Claude copy is missing or differs, and returns how many it wrote. A read-only
 // host uses it in place of Reconcile, which would also send Claude-side notes
 // the other way. Ciphertext this host cannot read is left pending, as in
-// propagateChanges.
+// propagateChanges. A note that fails is counted in the log and does not stop
+// the others; the next cycle tries it again.
 func PopulateClaude(r Roots) (int, error) {
 	hashes, err := r.MemoryDirs()
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	n, failed := 0, 0
 	for _, hash := range hashes {
 		dir := filepath.Join(r.Mirror, hash, "memory")
 		if !realDirOrMissing(filepath.Join(r.Mirror, hash)) || !realDirOrMissing(dir) {
@@ -31,12 +34,13 @@ func PopulateClaude(r Roots) (int, error) {
 			continue
 		}
 		for _, e := range ents {
-			if e.IsDir() || shouldIgnoreFile(e.Name()) || skipIfLinked(r, hash, e.Name()) {
+			if e.IsDir() || shouldIgnoreFile(e.Name()) || strings.Contains(e.Name(), ".from-remote-") || skipIfLinked(r, hash, e.Name()) {
 				continue
 			}
 			src, err := readRegular(filepath.Join(dir, e.Name()))
 			if err != nil {
-				return n, err
+				failed++
+				continue
 			}
 			if cur, err := readRegular(filepath.Join(r.Claude, hash, "memory", e.Name())); err == nil && string(cur) == string(src) {
 				continue
@@ -45,10 +49,14 @@ func PopulateClaude(r Roots) (int, error) {
 			case errors.Is(err, ErrCiphertext):
 				continue
 			case err != nil:
-				return n, err
+				failed++
+				continue
 			}
 			n++
 		}
+	}
+	if failed > 0 {
+		log.Printf("%d note(s) could not be copied from the sync repo into the Claude tree; the next cycle tries again", failed)
 	}
 	return n, nil
 }

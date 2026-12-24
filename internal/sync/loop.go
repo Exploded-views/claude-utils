@@ -162,6 +162,7 @@ func (l *Loop) Run(ctx context.Context) error {
 	} else if l.OnFlush != nil {
 		l.OnFlush(true, nil)
 	}
+	l.noticeKeyless(repo) // a start on hold has not asked yet
 	l.refreshManifest(roots)
 	l.rebuildDistilledIndex()
 
@@ -192,6 +193,13 @@ func (l *Loop) Run(ctx context.Context) error {
 			l.logln("watcher error:", newPathGuard(l.Cfg).Err(err))
 
 		case <-debounce.C:
+			if l.waiting {
+				// This may be the first cycle after the admission: what was
+				// written and deleted while waiting is compared first.
+				l.pullTick(repo, roots)
+				pendingLocal = false
+				continue
+			}
 			err := l.flush(repo, roots, true)
 			if err != nil && !alreadyLogged(err) {
 				l.logln("flush (local):", newPathGuard(l.Cfg).Err(err))
@@ -258,6 +266,15 @@ func (l *Loop) keyless(repo *gitwt.Repo) bool {
 		l.waiting = false
 	}
 	return false
+}
+
+// noticeKeyless sets waiting on a host that has become keyless, without a word
+// in the log: the next cycle says it. It never clears it. That is for the cycle
+// that begins keyed, which compares the trees first.
+func (l *Loop) noticeKeyless(repo *gitwt.Repo) {
+	if errors.Is(agecrypt.CheckKeyed(repo), agecrypt.ErrKeyless) {
+		l.waiting = true
+	}
 }
 
 // keylessPull is all a keyless host does in a cycle: fetch and rebase what
@@ -669,6 +686,8 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 	}
 	if conflictErr == nil && strings.TrimSpace(preRev) != strings.TrimSpace(postRev) && strings.TrimSpace(preRev) != "" {
 		noteRecipientsChange(repo, strings.TrimSpace(preRev), strings.TrimSpace(postRev))
+		l.noticeKeyless(repo) // the pull may have taken this host off the recipients
+		roots.readOnly = l.Cfg.ReadOnly
 		if err := propagate(repo, roots, strings.TrimSpace(preRev), strings.TrimSpace(postRev), st.skip(), g); err != nil {
 			settled = false
 			if !errors.Is(err, errPendingCiphertext) { // not a failure: the rest of the cycle goes on
@@ -789,7 +808,7 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 	defer func() {
 		if kept > 0 {
 			// The count only: a path may match the denylist.
-			log.Printf("propagate: %d note(s) changed here since the last sync left as they are; incoming versions kept as .from-remote-*", kept)
+			log.Printf("propagate: %d note(s) changed here since the last sync left as they are; incoming versions, where there are any, kept as .from-remote-*", kept)
 		}
 		if pending > 0 {
 			log.Printf("propagate: %d file(s) hold ciphertext this host cannot read; left pending", pending)

@@ -100,7 +100,8 @@ func incomingNote(r Roots, hash, name string) (noteText, error) {
 // Claude copy that is not the version known from before the pull was changed
 // here meanwhile: a MEMORY.md is merged if it can be, any other stays and the
 // incoming version is kept beside the mirror file as .from-remote-*. It reports
-// whether the Claude copy was left alone.
+// whether the Claude copy was left alone. On a read-only host, which could not
+// commit a merge, the sync repo wins (see CopyToClaude).
 func takeIncoming(r Roots, hash, name string, known func() noteText) (kept bool, err error) {
 	if skipIfLinked(r, hash, name) {
 		return false, nil
@@ -112,17 +113,42 @@ func takeIncoming(r Roots, hash, name string, known func() noteText) (kept bool,
 	if err := replaceNote(r, hash, name, known, in); !errors.Is(err, errNoteChanged) {
 		return false, err
 	}
+	if r.readOnly {
+		return false, CopyToClaude(r, hash, name)
+	}
 	mirror := filepath.Join(r.Mirror, hash, "memory", name)
 	if name == "MEMORY.md" {
 		cur, err := readNote(filepath.Join(r.Claude, hash, "memory", name))
 		if base := known(); err == nil && cur.exists && base.exists {
 			merged, conflict := merge.Merge(string(base.text), string(cur.text), string(in.text))
-			if !conflict && replaceNote(r, hash, name, func() noteText { return cur }, noteText{true, []byte(merged)}) == nil {
+			if !conflict && replaceMerged(r, hash, name, cur.text, base.text, []byte(merged)) == nil {
 				return false, writeAtomic(mirror, []byte(merged))
 			}
 		}
 	}
 	return true, writeBackup(mirror, in.text)
+}
+
+// replaceMerged replaces the Claude copy cur of a MEMORY.md by its merge with an
+// incoming version. The merge keeps one line per link and may drop a second one
+// without a conflict; a line that is then neither in the merge nor in base is
+// nowhere else, so cur is kept first.
+func replaceMerged(r Roots, hash, name string, cur, base, merged []byte) error {
+	held := map[string]bool{"": true}
+	for _, b := range [][]byte{base, merged} {
+		for _, l := range bytes.Split(b, []byte("\n")) {
+			held[string(bytes.TrimSpace(l))] = true
+		}
+	}
+	for _, l := range bytes.Split(cur, []byte("\n")) {
+		if !held[string(bytes.TrimSpace(l))] {
+			if err := keepReplaced(r, hash, name, cur); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	return replaceNote(r, hash, name, func() noteText { return noteText{true, cur} }, noteText{true, merged})
 }
 
 // CopyToClaude makes the Claude copy of a note the mirror's, whatever it holds:
@@ -151,6 +177,8 @@ func CopyToClaude(r Roots, hash, name string) error {
 	return replaceNote(r, hash, name, func() noteText { return cur }, in)
 }
 
+// keepReplaced keeps a text from the Claude tree in .state/replaced of the sync
+// repo, once per text.
 func keepReplaced(r Roots, hash, name string, text []byte) error {
 	sum := sha256.Sum256(text)
 	dir := filepath.Join(filepath.Dir(r.Mirror), manifestStateDir, "replaced", hash)
@@ -161,10 +189,10 @@ func keepReplaced(r Roots, hash, name string, text []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	if err := writeAtomic(p, text); err != nil {
+	if err := writeSynced(p, text); err != nil {
 		return err
 	}
 	// Names stay out of the log: a path may match the denylist.
-	log.Println("read-only host: a note changed here was replaced by the sync repo's; its text is kept in .state/replaced")
+	log.Println("a note changed here is replaced; its text is kept in .state/replaced of the sync repo")
 	return nil
 }

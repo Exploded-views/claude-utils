@@ -40,6 +40,8 @@ type Roots struct {
 	// catch-up, park restores and the manifest all skip it. nil means every
 	// folder, as with a single repo per host.
 	Owns func(folder string) bool
+
+	readOnly bool // the host never commits: a pulled note wins over the one here
 }
 
 // owns reports whether the repo may touch folder.
@@ -102,8 +104,11 @@ type SyncReport struct {
 // directly via CopyToMirror / RemoveFromMirror.
 func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 	rep := SyncReport{}
-	pendingCT := 0
+	pendingCT, unreadable := 0, 0
 	defer func() {
+		if unreadable > 0 {
+			log.Printf("reconcile: %d note(s) in the Claude tree cannot be read; left as they are", unreadable)
+		}
 		if pendingCT > 0 {
 			log.Printf("reconcile: %d file(s) hold ciphertext this host cannot read; left pending", pendingCT)
 		}
@@ -163,7 +168,12 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 				continue // present but not a regular file: neither missing nor ours to touch
 			}
 
-			cExists, cBytes := readIfExists(cp)
+			cur, err := readNote(cp)
+			if err != nil {
+				unreadable++ // not missing: neither a delete to share nor a copy to replace
+				continue
+			}
+			cExists, cBytes := cur.exists, cur.text
 			mExists, mBytes := readIfExists(mp)
 			if mExists && agecrypt.IsCiphertext(mBytes) {
 				// Unreadable here: never copy it over, or merge it into, the
@@ -212,7 +222,7 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 					merged, conflict = merge.Merge("", string(cBytes), string(mBytes))
 				}
 				if !conflict {
-					err := replaceNote(r, hash, name, func() noteText { return noteText{true, cBytes} }, noteText{true, []byte(merged)})
+					err := replaceMerged(r, hash, name, cBytes, nil, []byte(merged))
 					if errors.Is(err, errNoteChanged) {
 						continue // edited just now: the next Reconcile compares it
 					}
