@@ -17,6 +17,7 @@ import (
 
 	"github.com/MarimerLLC/claude-utils/internal/agecrypt"
 	"github.com/MarimerLLC/claude-utils/internal/gitwt"
+	"github.com/MarimerLLC/claude-utils/internal/testenv"
 )
 
 // The property: text written in the Claude tree of this host is never replaced
@@ -308,7 +309,7 @@ func TestNoteReplaced_IndexWrittenWhileThePullRuns(t *testing.T) {
 				}
 				return
 			}
-			for _, s := range []string{"one", "here", "there"} {
+			for _, s := range []string{"(a.md) one", "(h.md) here", "(t.md) there"} {
 				if !strings.Contains(got, s) {
 					t.Errorf("%q is missing in %q", s, got)
 				}
@@ -358,7 +359,7 @@ func TestClaudeTree_OnlyReplaceNoteWrites(t *testing.T) {
 		"os.Truncate": true, "os.Link": true, "os.Symlink": true,
 	}
 	allowed := map[string]string{"replaceNote": "dst", "Reconcile": "mp", "takeIncoming": "mirror", "keepIncoming": "wp", "CopyToMirror": "dst"}
-	files, err := filepath.Glob("*.go")
+	files, err := filepath.Glob(filepath.Join(testenv.SrcDir(), "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}

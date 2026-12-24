@@ -61,9 +61,9 @@ func (h *ageHost) waits(when string) {
 	}
 }
 
-// A host that waits for its admission in a repo without notes writes notes of
-// its own, some under the same names as a member's. The admission still
-// arrives, and nothing either side wrote is lost.
+// A host that waits for its admission writes notes of its own, some under the
+// same names as a member's. The admission still arrives, and nothing either
+// side wrote is lost.
 func TestAge_WaitingHostIsAdmittedAndItsNotesAreShared(t *testing.T) {
 	for _, recorded := range []bool{false, true} { // whether a synced head is on record from before
 		name := "new host"
@@ -73,9 +73,10 @@ func TestAge_WaitingHostIsAdmittedAndItsNotesAreShared(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			origin := ageEnv(t)
 			a := newAgeHost(t, origin, "aaa", true)
-			mustGit(t, a.repo, "add", "-A")
-			mustGit(t, a.repo, "commit", "-q", "-m", "init")
-			mustGit(t, a.repo, "push", "-q", "origin", "main")
+			a.edit("seed.md", "seed\n") // the key check needs one note
+			if err := a.flushRetry(); err != nil {
+				t.Fatal(err)
+			}
 			k := newAgeHost(t, origin, "kkk", false) // not a recipient
 			if recorded {
 				if err := recordHead(k.repo); err != nil {
