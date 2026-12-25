@@ -366,6 +366,13 @@ func TestOnce_UnfinishedCycleStoresNoHashes(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"a merge begun while the run ends": func(t *testing.T, f *pullFixture) {
+			f.loop.OnFlush = func(bool, error) {
+				if err := os.WriteFile(filepath.Join(f.repo.Dir, ".git", "MERGE_HEAD"), []byte(f.head()+"\n"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+		},
 		"a mirror that is not clean": func(t *testing.T, f *pullFixture) {
 			writeMem(t, f.roots.Claude, "p1", "leaky.md", "token: "+fakeSecret()+"\n")
 		},
@@ -379,6 +386,23 @@ func TestOnce_UnfinishedCycleStoresNoHashes(t *testing.T) {
 				t.Errorf("stored %d hash(es)", len(h))
 			}
 		})
+	}
+}
+
+// A note edited while the run ends has two texts: no hash for it.
+func TestOnce_NoHashForANoteWhoseCopiesDiffer(t *testing.T) {
+	f := onceFixture(t)
+	writeMem(t, f.roots.Claude, "p1", "b.md", "b\n")
+	f.loop.OnFlush = func(bool, error) { writeMem(t, f.roots.Claude, "p1", "a.md", "edited just now\n") }
+	if err := f.loop.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := noteHashes(t, f.loop)
+	if h["p1/memory/b.md"] != sumOf("b\n") {
+		t.Errorf("hash of b.md = %q", h["p1/memory/b.md"])
+	}
+	if got, ok := h["p1/memory/a.md"]; ok {
+		t.Errorf("a.md has two texts and the hash %q", got)
 	}
 }
 

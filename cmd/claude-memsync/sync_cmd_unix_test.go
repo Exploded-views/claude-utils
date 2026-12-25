@@ -303,4 +303,13 @@ func TestSync_RouteLookupOutOfTimeSyncsNothing(t *testing.T) {
 	if bareHead(t, bares["a"])+bareHead(t, bares["b"]) != heads {
 		t.Error("something was pushed")
 	}
+
+	// The same when the warm-up is given up before git is: the run learns of it
+	// only while it syncs, and must not say synced.
+	prev := warmDeadline
+	t.Cleanup(func() { warmDeadline = prev })
+	warmDeadline = 10 * time.Millisecond
+	if code, out := syncOnce(t, "--once"); code != 1 || strings.Contains(out, "synced\n") || strings.Count(out, "ran out of time") != 2 {
+		t.Errorf("with a short warm-up: exit %d, stdout %q", code, out)
+	}
 }
