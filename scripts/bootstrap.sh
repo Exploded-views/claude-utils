@@ -2185,7 +2185,8 @@ step_home() {
 }
 
 # other_plugin: prints name@marketplace of a memory-notices that came from another marketplace. A second copy
-# would run every hook twice. Our own marketplace doesn't count: installing from it again brings it up to date.
+# would run every hook twice. Our own marketplace doesn't count: that is the same
+# copy, not a second one.
 other_plugin() {
   local list
   if ! list="$(claude plugin list </dev/null 2>/dev/null)"; then
