@@ -633,7 +633,7 @@ mkdir -p "$H/code"
 mkgit "$H/code/keepme" "git@github.com:example-org/keepme.git"
 mkgit "$H/code/byowner" "git@github.com:Some-Owner/byowner.git"
 mkgit "$H/code/byterm" "git@github.com:example-org/has-secretword-inside.git"
-runboot --host testmac --role personal-dev --workspace "$H/code" --dry-run --keep-out-owner some-owner --keep-out-term SecretWord
+runboot --host testmac --role personal-dev --workspace "$H/code" --all-projects --dry-run --keep-out-owner some-owner --keep-out-term SecretWord
 check "keep-out owner (any case) and term (substring, any case) skip a checkout; others are kept" bash -c "printf '%s\n' \"\$1\" | grep -q 'byowner.*REFUSED (keep-out)' && printf '%s\n' \"\$1\" | grep -q 'byterm.*REFUSED (keep-out)' && printf '%s\n' \"\$1\" | grep -q 'mem-project-keepme'" _ "$OUT"
 
 
@@ -1308,7 +1308,7 @@ mkgit "$H/code/ownproj" "git@github.com:gitgat/ownproj.git"
 mkgit "$H/code/thirdlib" "https://github.com/someoneelse/thirdlib.git"
 mkgit "$H/code/clientapp" "https://github.com/Acme-Client/clientapp.git"
 export H
-runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --yes
+runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --all-projects --yes
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 check "personal-dev run exits 0" [ "$RC" -eq 0 ]
 check "only the own repo gets a mem-project repo" bash -c "grep 'repo create' '$STUB_DIR/gh.log' | grep -c 'mem-project-' | grep -qx 2 && grep -q 'create example-org/mem-project-ownproj --private' '$STUB_DIR/gh.log' && grep -q 'create example-org/mem-project-code-workspace --private' '$STUB_DIR/gh.log' && ! grep -qE 'thirdlib|clientapp' '$STUB_DIR/gh.log'"
@@ -1339,7 +1339,7 @@ mkgit "$H/code/extra" "git@github.com:gitgat/extra.git"
 git init -q --bare -b main "$BASE/remotes/mem-project-extra.git"
 git config --file "$H/.gitconfig" "url.$BASE/remotes/mem-project-extra.git.insteadOf" "git@gh-mem-project-extra:$ORG/mem-project-extra.git"
 CREATES2="$(grep -c 'repo create' "$STUB_DIR/gh.log")"
-runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --yes
+runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --all-projects --yes
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 check "re-run with a new project exits 0" [ "$RC" -eq 0 ]
 check "routes.json regenerated from the plan: new repo and remote route, old ones kept, backup kept" jsonok '
@@ -1362,7 +1362,7 @@ mkgit "$H/code/ownproj" "git@github.com:example-org/ownproj.git"
 mkgit "$H/code/gitproj" "git@github.com:gitgat/gitproj.git"
 mkgit "$H/code/otherproj" "git@github.com:some-other-owner/otherproj.git"
 export H
-runboot --host testmac --role personal-dev --workspace "$H/code" --yes
+runboot --host testmac --role personal-dev --workspace "$H/code" --all-projects --yes
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 check "no-own-owner run exits 0" [ "$RC" -eq 0 ]
 check "no built-in own owner in routes: only the --org remote is routed" jsonok '
@@ -1390,6 +1390,7 @@ pjhome() {
 FTN=0
 fstok() { FTN=$((FTN + 1)); TF="$BASE/fstok.$FTN"; printf '%s\n' "$ORGTOK" >"$TF"; chmod 600 "$TF"; }   # a fresh 0600 org token file in TF
 pjrun() { runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --yes "$@"; }
+pjall() { pjrun --all-projects "$@"; }   # for checks about something else that need every checkout
 created() { grep 'repo create' "$STUB_DIR/gh.log" | sed 's/.*create example-org\///; s/ --private//' | sort | tr '\n' ' '; }
 routed() { python3 -I -c '
 import json,sys
@@ -1408,10 +1409,166 @@ snapshot() { set +e; # the end state of a run, in a form two runs can be diffed 
 }
 blocks() { printf '%s\n' "$1" | { grep '^-- mem-' || true; } | tr '\n' ' '; }
 
+echo "--- found is not chosen: a checkout gets a repo only if it is named, synced here already, or all are asked for"
+pjremote() { # name: the bare remote of mem-project-<name>
+  mkbare "mem-project-$1"
+  git config --file "$H/.gitconfig" "url.$BASE/remotes/mem-project-$1.git.insteadOf" "git@gh-mem-project-$1:$ORG/mem-project-$1.git"
+}
+sshkeys() { find "$H/.ssh" -name '*_ed25519' | sed 's#.*/##' | sort | tr '\n' ' '; }
+syncdirs() { find "$H/.claudesync.d" -mindepth 1 -maxdepth 1 | sed 's#.*/##' | sort | tr '\n' ' '; }
+creates() { grep -c 'repo create' "$STUB_DIR/gh.log" || true; }
+remotes() { python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1]))
+print(" ".join(sorted(r["remote"] for r in d["routes"] if "remote" in r)))' "$H/.config/claude-memsync/routes.json"; }
+outline() { grep -qxF -- "$1" <<<"$OUT"; }   # this whole line is in the output
+outcount() { grep -cxF -- "$1" <<<"$OUT" || true; }
+listed() { outline "    $H/code/$1  --project $2"; }   # dir name: found, not chosen
+handroutes() { # rules: a routes.json with these rules, not written by the script
+  mkdir -p "$H/.config/claude-memsync"
+  printf '{"repos":{},"routes":[%s],"default":"deny"}\n' "$1" >"$H/.config/claude-memsync/routes.json"
+}
+
+# the danger of this rule: a host that is set up must neither lose a project nor gain one by a rerun
+pjhome fnc1 alpha beta
+pjrun --project alpha --project beta
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "set up with two projects" [ "$RC|$(routed)" = "0|alpha beta" ]
+mkgit "$H/code/gamma" "git@github.com:gitgat/gamma.git"; pjremote gamma
+C0="$(creates)"
+pjrun
+check "rerun without a flag, a third checkout has come: the two keep their routes, sync dirs and keys, no new repo" \
+  [ "$RC|$(routed)|$(syncdirs)|$(sshkeys)|$(creates)" = "0|alpha beta|personal project-alpha project-beta project-code-workspace |mem-personal_ed25519 mem-project-alpha_ed25519 mem-project-beta_ed25519 mem-project-code-workspace_ed25519 |$C0" ]
+check "... the third is not taken and is listed with its path and flag, in the plan and in the summary" \
+  [ "$(outcount "    $H/code/gamma  --project gamma")" -eq 2 ]
+check "... and nothing is said to lose its route" bash -c '! grep -q "loses its route" <<<"$1"' _ "$OUT"
+pjrun --project gamma
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "rerun with --project for the third keeps the two and adds it" [ "$RC|$(routed)" = "0|alpha beta gamma" ]
+pjrun --skip-project beta
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "rerun with --skip-project drops only that one" [ "$RC|$(routed)" = "0|alpha gamma" ]
+check "... and says that it loses its route, in the plan and in the summary" \
+  [ "$(outcount "  loses its route on this host: beta")" -eq 2 ]
+
+pjhome fnc2 alpha beta
+pjrun
+check "a new host without flags: exit 0, only the workspace and personal repos, no project key, sync dir or route" \
+  [ "$RC|$(created)|$(sshkeys)|$(syncdirs)|$(routed)" = "0|mem-project-code-workspace |mem-personal_ed25519 mem-project-code-workspace_ed25519 |personal project-code-workspace |" ]
+check "... the plan says that none is selected" outline "  selected projects: none"
+check "... and lists the first checkout" listed alpha alpha
+check "... and the second" listed beta beta
+
+pjhome fnc3 alpha beta
+pjrun --all-projects
+check "--all-projects on a new host takes all" [ "$RC|$(routed)" = "0|alpha beta" ]
+pjhome fnc4 alpha beta
+pjrun --all-projects --skip-project alpha
+check "--all-projects with --skip-project: all but the skipped one" [ "$RC|$(routed)" = "0|beta" ]
+pjhome fnc5 alpha
+pjrun --all-projects --project alpha
+check "--all-projects with --project is a usage error that says why, and nothing is created" \
+  bash -c "[ $RC -eq 2 ] && [ \$(grep -c '^ERROR: ' <<<\"\$1\") -eq 1 ] && grep -q 'give only one of the two' <<<\"\$1\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
+runboot --host testhost --role homelab --yes --all-projects
+check "--all-projects with another role is a usage error" \
+  bash -c "[ $RC -eq 2 ] && grep -q -- '--all-projects .*only --role personal-dev' <<<\"\$1\"" _ "$OUT"
+
+pjhome fnc6; pjremote app
+mkgit "$H/code/mine" "git@github.com:gitgat/app.git"
+pjrun --project app
+check "set up with the first owner's checkout" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
+git -C "$H/code/mine" remote set-url origin "git@github.com:example-org/app.git"
+pjrun
+check "the same name with another owner, while the key is routed to the first one: not taken" [ "$RC|$(remotes)" = "0|" ]
+check "... it is listed" listed mine app
+check "... with a word on whose notes the repo holds" outline "      (mem-project-app holds the notes of github.com/gitgat/app; naming this one puts its notes there too)"
+check "... and the plan says that the route goes" outline "  loses its route on this host: app"
+pjhome fnc16 beta; pjremote app
+handroutes '{"remote":"github.com/gitgat/app","repo":"project-app"}'
+mkgit "$H/code/other" "git@github.com:example-org/app.git"
+pjrun --all-projects
+check "--all-projects does not put another owner's checkout into a repo that is taken: it is listed, the others are chosen" \
+  [ "$RC|$(remotes)|$(outcount "    $H/code/other  --project app")" = "0|github.com/gitgat/beta|2" ]
+pjrun --project app
+check "... --project does, because it names it" [ "$RC|$(remotes)" = "0|github.com/example-org/app github.com/gitgat/beta" ]
+pjhome fnc17; pjremote app
+handroutes '{"remote":"github.com/gitgat/app","repo":"project-app"}'
+mkgit "$H/code/other" "git@github.com:example-org/app.git"
+pjrun --project app
+check "a named checkout of another owner: plan and summary say that the repo changes hands" \
+  [ "$RC|$(outcount "  mem-project-app changes from github.com/gitgat/app to github.com/example-org/app; the notes in it stay")" = "0|2" ]
+
+pjhome fnc7; pjremote app
+mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
+pjrun --project app
+mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
+pjrun
+check "two owners, the unrouted checkout found first: the routed one stays" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
+
+pjhome fnc8 alpha beta
+handroutes '{"folder":"-made-by-hand","repo":"project-alpha"}'
+pjrun
+check "a folder rule made by hand for a project key counts as routed" [ "$RC|$(routed)" = "0|alpha" ]
+
+MIXED='{"remote":"github.com/gitgat/app","repo":"project-app"},{"folder":"-made-by-hand","repo":"project-app"}'
+pjhome fnc9; pjremote app; handroutes "$MIXED"
+mkgit "$H/code/other" "git@github.com:example-org/app.git"
+pjrun
+check "a remote rule and a folder rule for one key: the other owner's checkout alone is not taken" [ "$RC|$(remotes)" = "0|" ]
+check "... it is listed" listed other app
+pjhome fnc10; pjremote app; handroutes "$MIXED"
+mkgit "$H/code/a-other" "git@github.com:example-org/app.git"; mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
+pjrun
+MIX1="$RC|$(remotes || true)"
+pjhome fnc11; pjremote app; handroutes "$MIXED"
+mkgit "$H/code/a-mine" "git@github.com:gitgat/app.git"; mkgit "$H/code/b-other" "git@github.com:example-org/app.git"
+pjrun
+check "the mixed pair with both checkouts: the routed one stays, whichever is found first" \
+  [ "$MIX1 $RC|$(remotes)" = "0|github.com/gitgat/app 0|github.com/gitgat/app" ]
+
+pjhome fnc12 alpha beta
+handroutes '{"remote":"GitHub.com/GitGat/Alpha","repo":"project-alpha"}'
+pjrun
+check "letter case in the remote of a rule makes no difference" [ "$RC|$(routed)" = "0|alpha" ]
+
+nothing_made() { [ ! -e "$H/.ssh" ] && [ ! -e "$H/.claudesync.d" ] && ! grep -qE 'repo (create|deploy-key)' "$STUB_DIR/gh.log" && [ -z "$(find "$H/.config/claude-memsync" -mindepth 1 ! -name routes.json)" ]; }
+rules_refused() {
+  [ "$RC" -eq 1 ] && cmp -s "$BASE/fnc.orig" "$H/.config/claude-memsync/routes.json" && [ "$(grep -c '^ERROR: ' <<<"$OUT")" -eq 1 ] \
+    && grep -qE '^ERROR: cannot read the rules in .*routes\.json .*left as it is$' <<<"$OUT" && nothing_made
+}
+BADN=0
+for body in '{ not json' '{"routes":{}}' '{"routes":["x"]}' '{"routes":null}' '{"routes":[{"repo":1}]}' '{"routes":[{"repo":"project-alpha","remote":null}]}'; do
+  BADN=$((BADN + 1))
+  pjhome "fnc-bad$BADN" alpha
+  mkdir -p "$H/.config/claude-memsync"; printf '%s\n' "$body" >"$H/.config/claude-memsync/routes.json"
+  cp "$H/.config/claude-memsync/routes.json" "$BASE/fnc.orig"
+  pjrun --dry-run
+  check "routes.json $body (dry run): exit 1, one line, file unchanged, nothing made" rules_refused
+  pjrun
+  check "routes.json $body (real run): the same" rules_refused
+done
+pjhome fnc13 alpha
+mkdir -p "$H/.config/claude-memsync"; ln -s "$H/nowhere.json" "$H/.config/claude-memsync/routes.json"
+pjrun --dry-run
+check "routes.json as a dangling symlink ends the run before anything is planned" \
+  bash -c "[ $RC -eq 1 ] && grep -q 'routes.json is a dangling symlink; it is left as it is' <<<\"\$1\" && ! grep -qx '== Plan' <<<\"\$1\"" _ "$OUT"
+pjhome fnc14 alpha
+mkdir -p "$H/.config/claude-memsync"; printf '{"repos":{}}\n' >"$H/.config/claude-memsync/routes.json"
+pjrun --dry-run
+check "a routes.json with no \"routes\" key has no rules" [ "$RC|$(outcount "  selected projects: none")" = "0|1" ]
+
+chosen_lines() { grep -E '^  (selected projects|skipped by choice|found, not chosen)|^    .*  --project ' <<<"$(sed -n '/^== Plan: workspaces/,/^== Plan$/p' <<<"$OUT")" || true; }
+pjhome fnc15 alpha beta gamma
+pjrun --dry-run --project beta
+DRYL="$(chosen_lines)"
+pjrun --project beta
+check "a dry run and a real run print the same selected and not-chosen lines" \
+  bash -c '[ "$1" = "$2" ] && grep -qx "  selected projects: beta" <<<"$1" && grep -q -- "--project alpha\$" <<<"$1" && grep -q -- "--project gamma\$" <<<"$1"' _ "$DRYL" "$(chosen_lines)"
+
 echo "--- selection: --project / --skip-project"
 pjhome sel alpha beta gamma delta
 pjrun --dry-run --project beta --project gamma
-check "dry run with --project: the plan shows what was selected and what was skipped by choice" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -qE 'selected projects: beta gamma' && printf '%s\n' \"\$1\" | grep -qE 'skipped by choice: alpha delta' && ! printf '%s\n' \"\$1\" | grep -q 'would check example-org/mem-project-alpha'" _ "$OUT"
+check "dry run with --project: the plan shows what was selected and what was found and not chosen" bash -c "[ $RC -eq 0 ] && grep -qx '  selected projects: beta gamma' <<<\"\$1\" && ! grep -q 'skipped by choice' <<<\"\$1\" && grep -qxF '    $H/code/alpha  --project alpha' <<<\"\$1\" && grep -qxF '    $H/code/delta  --project delta' <<<\"\$1\" && ! grep -q 'would check example-org/mem-project-alpha' <<<\"\$1\"" _ "$OUT"
 check "dry run with --project changes nothing" bash -c "[ ! -e '$H/.ssh' ] && [ ! -e '$H/.claudesync.d' ] && ! grep -qE 'repo (create|deploy-key)' '$STUB_DIR/gh.log'"
 pjrun --project beta --project gamma
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
@@ -1419,14 +1576,14 @@ check "--project: exits 0 and only the named projects (and the workspace repo) g
 check "--project: only the named projects get routes" bash -c "[ \"$(routed)\" = 'beta gamma' ]"
 check "--project: skipped projects get no key and no sync dir" bash -c "[ ! -e '$H/.ssh/mem-project-alpha_ed25519' ] && [ ! -e '$H/.claudesync.d/project-delta' ] && [ -e '$H/.claudesync.d/project-beta' ]"
 pjhome sel2 alpha beta gamma delta
-pjrun --dry-run --skip-project alpha --skip-project delta
+pjall --dry-run --skip-project alpha --skip-project delta
 check "--skip-project (dry run): the plan selects every project but the skipped ones" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -qE 'selected projects: beta gamma' && printf '%s\n' \"\$1\" | grep -qE 'skipped by choice: alpha delta'" _ "$OUT"
 pjhome sel4 alpha beta
-pjrun --skip-project alpha
+pjall --skip-project alpha
 check "--skip-project (real run): the skipped project gets no repo, key, sync dir or route" bash -c "[ $RC -eq 0 ] && [ \"$(created)\" = 'mem-project-beta mem-project-code-workspace ' ] && [ \"$(routed)\" = 'beta' ] && [ ! -e '$H/.ssh/mem-project-alpha_ed25519' ] && [ ! -e '$H/.claudesync.d/project-alpha' ]"
 pjhome sel3 alpha beta
 pjrun --dry-run
-check "neither flag: all projects are selected, nothing is said to be skipped by choice" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'skipped by choice' && printf '%s\n' \"\$1\" | grep -q 'own projects found: alpha beta'" _ "$OUT"
+check "neither flag on a new host: none is selected, each is listed, nothing is said to be skipped by choice" bash -c "[ $RC -eq 0 ] && grep -qx '  selected projects: none' <<<\"\$1\" && grep -qxF '    $H/code/alpha  --project alpha' <<<\"\$1\" && grep -qxF '    $H/code/beta  --project beta' <<<\"\$1\" && ! grep -q 'skipped by choice' <<<\"\$1\" && grep -q 'own projects found: alpha beta' <<<\"\$1\"" _ "$OUT"
 pjrun --project nosuch --project beta
 check "an unknown --project name is an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha.*beta\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --skip-project nosuch
@@ -1441,7 +1598,8 @@ check "--skip-project before --project, in another case: the same choice" select
 pjrun --dry-run --project alpha --skip-project beta
 check "--skip-project of a project that --project does not name: no error, it stays out" selected alpha beta
 pjrun --dry-run --project alpha --skip-project alpha
-check "one name in both flags: --skip-project wins" selected none "alpha beta"
+check "one name in both flags: --skip-project wins" selected none alpha
+check "... and the checkout that neither flag names is listed as not chosen" grep -qxF "    $H/code/beta  --project beta" <<<"$OUT"
 pjrun --project alpha --skip-project nosuch
 check "both flags, one name unknown: an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --project Alpha --dry-run
@@ -1474,7 +1632,7 @@ repostate mem-project-delta README.md
 mkdir -p "$H/.local/state/claude-memsync-bootstrap"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-epsilon"
 : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-iota"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-theta"
 mkdir -p "$H/.claudesync.d/project-epsilon" "$H/.claudesync.d/project-iota"
-ORGARGS=(--org-token-cmd "secret-tool read x"); pjrun --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
+ORGARGS=(--org-token-cmd "secret-tool read x"); pjall --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -8
 check "a repo with recipients and notes: would join" planned mem-personal "would join"
 check "a repo that is not there: would create" planned mem-project-alpha "would create"
@@ -1491,13 +1649,13 @@ check "the plan does not print the org token, nor pass it as an argument" bash -
 check "no line of a dry run's plan says 'created if missing'" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'created if missing'" _ "$OUT"
 check "the token command does not run once per repo" bash -c "[ \$(wc -l <'$STUB_DIR/tool.log') -le 3 ]"
 check "the labels come from reads only: every gh call of the dry run is one of the known reads" bash -c "grep -q '^gh api repos/' '$STUB_DIR/gh.log' && ! grep -vE '^gh (auth status|api user/orgs --paginate --jq [^ ]+|api repos/example-org/[a-z-]+(/contents)?)\$' '$STUB_DIR/gh.log'"
-STUB_NO_CONTENTS=1 pjrun --dry-run
+STUB_NO_CONTENTS=1 pjall --dry-run
 check "a token that may not read contents: not checked, and the dry run goes on" bash -c "[ $RC -eq 0 ]"
 check "a token that may not read contents: the line says so" planned mem-personal "not checked"
-STUB_401=1 pjrun --dry-run
+STUB_401=1 pjall --dry-run
 check "GitHub does not answer: not checked, never 'would create'" bash -c "[ $RC -eq 0 ]"
 check "GitHub does not answer: the line of a repo says so" planned mem-project-alpha "not checked"
-STUB_401=3 pjrun --dry-run
+STUB_401=3 pjall --dry-run
 check "a rate limit whose text holds the digits 404: not checked" planned mem-project-alpha "not checked"
 newhome lblapp
 ORGARGS=(); runboot --host testhost --role homelab --dry-run --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem"; ORGARGS=(--org-token-file "$BASE/orgtoken")
@@ -1515,11 +1673,11 @@ check "--jobs 8 (the maximum) is accepted" [ "$RC" -eq 0 ]
 echo "--- parallel: --jobs 4 ends in the same state as --jobs 1, in plan order, and the first init runs alone"
 PLAN6="-- mem-personal -- mem-project-code-workspace -- mem-project-alpha -- mem-project-beta -- mem-project-delta -- mem-project-epsilon -- mem-project-gamma -- mem-project-zeta "
 pjhome par alpha beta gamma delta epsilon zeta
-STUB_SLOW=mem-project-alpha STUB_IDENTITY_EXCL=1 pjrun --jobs 1
+STUB_SLOW=mem-project-alpha STUB_IDENTITY_EXCL=1 pjall --jobs 1
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 OUT1="$OUT"; RC1=$RC; snapshot >"$BASE/par1.snap"
 pjhome par alpha beta gamma delta epsilon zeta
-STUB_SLOW=mem-project-alpha STUB_IDENTITY_EXCL=1 pjrun --jobs 4
+STUB_SLOW=mem-project-alpha STUB_IDENTITY_EXCL=1 pjall --jobs 4
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 OUT4="$OUT"; snapshot >"$BASE/par4.snap"
 check "--jobs 1 and --jobs 4 both exit 0, although two racing first inits would fail (the first init runs alone)" bash -c "[ $RC1 -eq 0 ] && [ $RC -eq 0 ]"
@@ -1533,7 +1691,7 @@ check "the output of --jobs 4 and --jobs 1 is the same text (apart from generate
 
 echo "--- parallel: nothing new starts once a finished job has failed"
 pjhome npa '!abad' zlater
-pjrun --jobs 2
+pjall --jobs 2
 check "a repo that failed while another was still running: the next repo is not started" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -q 'not attempted after the failure: mem-project-zlater' && [ ! -e '$H/.ssh/mem-project-zlater_ed25519' ]" _ "$OUT"
 
 echo "--- interrupts: INT and TERM stop the jobs, leave nothing running, and a re-run resumes"
@@ -1549,7 +1707,7 @@ sigcase() { # name jobs signal expected-rc [second-signal, 0.1 s later] [file|ap
     BOOTSTRAP_APP_API_BASE="http://127.0.0.1:$APIPORT" CLAUDE_UTILS_URL="https://example.invalid/claude-utils.git" \
     exec python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
     "$BASH" "$ROOT/scripts/bootstrap.sh" --sha "$SHA" "${REQ[@]}" --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat \
-    --yes --jobs "$jb" "${AUTH[@]}" </dev/null >"$BASE/$nm.out" 2>&1) &
+    --all-projects --yes --jobs "$jb" "${AUTH[@]}" </dev/null >"$BASE/$nm.out" 2>&1) &
   pid=$!
   set +m
   for _ in $(seq 1 480); do n="$({ wc -l <"$STUB_DIR/slow.pids"; } 2>/dev/null || echo 0)"; [ "${n:-0}" -ge "$want" ] && break; sleep 0.5; done
@@ -1574,15 +1732,15 @@ sigcase() { # name jobs signal expected-rc [second-signal, 0.1 s later] [file|ap
   fi
 }
 sigcase sg4 4 INT 130
-runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --yes --jobs 2
+runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --all-projects --yes --jobs 2
 check "after INT at --jobs 4 the same command resumes and completes" bash -c "[ $RC -eq 0 ] && [ -d '$H/.claudesync.d/project-gamma' ] && [ -d '$H/.claudesync.d/project-alpha' ]"
 sigcase sg1 1 TERM 143
 mkdir -p "$H/.claudesync.d/project-alpha/half" "$H/.local/state/claude-memsync-bootstrap"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-alpha"
 # without --yes (here: no terminal) and on a dry run the dir is not touched
-runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --jobs 2 --dry-run
-set +e; OUT="$(HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" STUB_ORG_TOKEN="$ORGTOK" REAL_DIR="$REAL" "$BASH" "$ROOT/scripts/bootstrap.sh" --sha "$SHA" --org-token-file "$BASE/orgtoken" "${REQ[@]}" --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat </dev/null 2>&1)"; RC=$?; set -e
+runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --all-projects --jobs 2 --dry-run
+set +e; OUT="$(HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" STUB_ORG_TOKEN="$ORGTOK" REAL_DIR="$REAL" "$BASH" "$ROOT/scripts/bootstrap.sh" --sha "$SHA" --org-token-file "$BASE/orgtoken" "${REQ[@]}" --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --all-projects </dev/null 2>&1)"; RC=$?; set -e
 check "a dry run and a refused confirmation leave the half-made sync dir exactly where it is" bash -c "[ $RC -ne 0 ] && [ -d '$H/.claudesync.d/project-alpha/half' ] && ! ls -d '$H/.claudesync.d'/project-alpha.half-made.* >/dev/null 2>&1"
-runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --yes --jobs 2
+runboot --host testmac --role personal-dev --workspace "$H/code" --own-owner gitgat --all-projects --yes --jobs 2
 check "after TERM at --jobs 1 (with a half-made sync dir of an interrupted init) the same command resumes and completes" bash -c "[ $RC -eq 0 ] && [ -d '$H/.claudesync.d/project-gamma' ] && [ ! -e '$H/.claudesync.d/project-alpha/half' ] && printf '%s\n' \"\$1\" | grep -q 'half-made'" _ "$OUT"
 check "... and the half-made dir was moved aside, not deleted" bash -c "[ -d \"\$(ls -d '$H/.claudesync.d'/project-alpha.half-made.* | head -n1)/half\" ]"
 
@@ -1593,14 +1751,14 @@ git -C "$H/.claudesync.d/project-alpha" init -q -b main; echo work >"$H/.claudes
 git -C "$H/.claudesync.d/project-alpha" -c user.name=t -c user.email=t@example.invalid commit -q -m "unpushed work"
 : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-alpha"   # a stale mark
 UNP="$(git -C "$H/.claudesync.d/project-alpha" log --branches --not --remotes --format=%H)"
-pjrun --jobs 2
+pjall --jobs 2
 check "a stale initing mark next to a dir with an unpushed commit: refused, with a clear message, nothing created" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -qi 'not on any remote' && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 check "... the dir and the commit are intact, and nothing was moved aside" bash -c "[ \"\$(git -C '$H/.claudesync.d/project-alpha' log --branches --not --remotes --format=%H)\" = '$UNP' ] && [ -f '$H/.claudesync.d/project-alpha/note.md' ] && ! ls -d '$H/.claudesync.d'/project-alpha.half-made.* >/dev/null 2>&1"
 pjhome hm2 alpha
 mkdir -p "$H/.claudesync.d/project-alpha/half" "$H/.local/state/claude-memsync-bootstrap" "$H/.config/claude-memsync"
 : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-alpha"
 printf '{"repos":{"project-alpha":{"config":"%s/.claudesync.d/project-alpha/config.json","kind":"project","remote":"mem-project-alpha"}},"routes":[],"default":"deny"}\n' "$H" >"$H/.config/claude-memsync/routes.json"
-pjrun --jobs 2
+pjall --jobs 2
 check "a dir that a routes.json this script did not write refers to: refused, left alone" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -q 'routes.json' && [ -d '$H/.claudesync.d/project-alpha/half' ]" _ "$OUT"
 
 echo "--- a half-made sync dir: the guard fails closed"
@@ -1614,28 +1772,28 @@ hmrefused() { # label: the run was refused and the dir is still where it was
 }
 gitq() { git -C "$D" -c user.name=t -c user.email=t@example.invalid "$@"; }
 hmprep hc1; mkdir -p "$D/.git"; : >"$D/note"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a corrupt .git (git cannot read it; an enclosing repo must not be consulted): refused, dir left alone"
 check "... with a message that says why" bash -c "printf '%s\n' \"\$1\" | grep -q 'cannot read its git state'" _ "$OUT"
 hmprep hc2; git init -q -b main "$D"; echo a >"$D/f"; gitq add f; gitq commit -q -m c; git -C "$D" remote add origin "$BASE/remotes/mem-project-alpha.git"
 git -C "$D" push -q origin main 2>/dev/null; git -C "$D" fetch -q origin 2>/dev/null; echo b >"$D/f"; gitq stash -q
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a stash (work that only exists there): refused, dir left alone"
 check "... naming the stash" bash -c "printf '%s\n' \"\$1\" | grep -qi 'stash'" _ "$OUT"
 hmprep hc3; git clone -q "$BASE/remotes/mem-project-alpha.git" "$D" 2>/dev/null; echo x >"$D/untracked"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "an uncommitted file in the dir: refused, dir left alone"
 check "... naming the uncommitted changes" bash -c "printf '%s\n' \"\$1\" | grep -qi 'uncommitted'" _ "$OUT"
 hmprep hc4; mkdir -p "$D/.state"; : >"$D/.state/daemon.lock"
 python3 -I -c 'import fcntl, sys, time; f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); print("held", flush=True); time.sleep(120)' "$D/.state/daemon.lock" >"$BASE/lockheld.out" &
 LKPID=$!
 for _ in $(seq 1 50); do [ -s "$BASE/lockheld.out" ] && break; sleep 0.1; done
-pjrun --jobs 2
+pjall --jobs 2
 kill "$LKPID" 2>/dev/null || true; wait "$LKPID" 2>/dev/null || true
 hmrefused "a sync dir whose daemon lock is held: refused, dir left alone"
 check "... naming the lock" bash -c "printf '%s\n' \"\$1\" | grep -qi 'lock'" _ "$OUT"
 hmprep hc5; git clone -q "$BASE/remotes/mem-project-alpha.git" "$D" 2>/dev/null
-pjrun --jobs 2
+pjall --jobs 2
 check "a clean clone with nothing unpushed is moved aside (not deleted) and the run completes" bash -c "[ $RC -eq 0 ] && ls -d '$H/.claudesync.d'/project-alpha.half-made.* >/dev/null 2>&1 && [ -d '$H/.claudesync.d/project-alpha' ]"
 for form in tilde symlink; do
   hmprep "hr$form"; mkdir -p "$D/half"
@@ -1643,51 +1801,61 @@ for form in tilde symlink; do
   # shellcheck disable=SC2088  # the literal ~ is the point: the script must expand it
   if [ "$form" = tilde ]; then ref='~/.claudesync.d/project-alpha/config.json'; else ln -s "$H/.claudesync.d" "$H/linkd"; ref="$H/linkd/project-alpha/config.json"; fi
   printf '{"repos":{"project-alpha":{"config":"%s","kind":"project","remote":"mem-project-alpha"}},"routes":[],"default":"deny"}\n' "$ref" >"$H/.config/claude-memsync/routes.json"
-  pjrun --jobs 2
+  pjall --jobs 2
   hmrefused "a routes.json that names the dir as $form is recognised: refused, dir left alone"
 done
 hmprep hr4; mkdir -p "$D/half" "$H/.config/claude-memsync"
 printf '{"x":"/\\u0000bad","repos":{"project-alpha":{"config":"%s/.claudesync.d/project-alpha/config.json"}}}\n' "$H" >"$H/.config/claude-memsync/routes.json"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a routes.json with a string Python cannot resolve (a null byte) still names the dir: refused, dir left alone"
 hmprep hr5; mkdir -p "$D/half" "$H/.config/claude-memsync"
 printf '{"repos":{"project-alpha":{"config":"project-alpha/config.json"}}}\n' >"$H/.config/claude-memsync/routes.json"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a relative config path (resolved against the daemon's directory, so unknowable here): refused, dir left alone"
 hmprep hr6; mkdir -p "$D/half" "$H/.config/claude-memsync"; ln -s "$H/no-such-routes" "$H/.config/claude-memsync/routes.json"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a dangling symlink as routes.json is not skipped: refused, dir left alone"
+check "... naming the dangling routes.json" grep -q 'routes.json is a dangling symlink' <<<"$OUT"
 hmprep hl2; mkdir -p "$D/.state"; ln -s "$H/no-such-lock" "$D/.state/daemon.lock"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a dangling symlink as daemon.lock is not skipped: refused, dir left alone"
 hmprep hl3; mkdir -p "$D/.state/daemon.lock"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a daemon.lock that cannot be opened: refused, dir left alone"
 check "... saying the lock could not be checked" bash -c "printf '%s\n' \"\$1\" | grep -q 'could not check the daemon lock'" _ "$OUT"
 hmprep hd1; git init -q -b main "$D"; echo a >"$D/f"; gitq add f; gitq commit -q -m c1; git -C "$D" remote add origin "$BASE/remotes/mem-project-alpha.git"
 git -C "$D" push -q origin main 2>/dev/null; git -C "$D" fetch -q origin 2>/dev/null; gitq checkout -q --detach; echo b >>"$D/f"; gitq commit -q -am c2
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a detached HEAD with a commit on no branch and no remote: refused, dir left alone"
 for st in rebase-merge rebase-apply MERGE_HEAD; do
   hmprep "hs$st"; git clone -q "$BASE/remotes/mem-project-alpha.git" "$D" 2>/dev/null
   if [ "$st" = MERGE_HEAD ]; then : >"$D/.git/MERGE_HEAD"; else mkdir -p "$D/.git/$st"; fi
-  pjrun --jobs 2
+  pjall --jobs 2
   hmrefused "a dir in the middle of a $st: refused, dir left alone"
 done
 hmprep hr3; mkdir -p "$D/half" "$H/.config/claude-memsync"
 printf '%s\n' "{ not json" >"$H/.config/claude-memsync/routes.json"
-pjrun --jobs 2
+pjall --jobs 2
 hmrefused "a routes.json that cannot be parsed (not written by this script) is not trusted: refused, dir left alone"
+check "... saying that its rules cannot be read" grep -q 'cannot read the rules in .*routes.json' <<<"$OUT"
+# personal-dev ends at discovery; a role without it reaches the half-made guard's own refusal
+newhome hr7; D="$H/.claudesync.d/personal"
+mkdir -p "$D/half" "$H/.local/state/claude-memsync-bootstrap" "$H/.config/claude-memsync"
+: >"$H/.local/state/claude-memsync-bootstrap/testhost.initing.personal"
+printf '%s\n' "{ not json" >"$H/.config/claude-memsync/routes.json"
+runboot --host testhost --role homelab --yes
+check "homelab, a half-made dir and a routes.json that cannot be parsed: the guard refuses, dir left alone" \
+  bash -c "[ $RC -ne 0 ] && [ -d '$D/half' ] && ! ls -d '$H/.claudesync.d'/personal.half-made.* >/dev/null 2>&1 && ! grep -q 'repo create' '$STUB_DIR/gh.log' && grep -q 'cannot tell whether .*routes.json (which this bootstrap did not write) names' <<<\"\$1\"" _ "$OUT"
 
 echo "--- routes.json backups are timestamped and never overwritten"
 pjhome rb alpha
-BOOTSTRAP_ASIDE_STAMP=20260101T000000Z pjrun --jobs 4
+BOOTSTRAP_ASIDE_STAMP=20260101T000000Z pjall --jobs 4
 mkgit "$H/code/beta" "git@github.com:gitgat/beta.git"; mkbare mem-project-beta
 git config --file "$H/.gitconfig" "url.$BASE/remotes/mem-project-beta.git.insteadOf" "git@gh-mem-project-beta:$ORG/mem-project-beta.git"
-BOOTSTRAP_ASIDE_STAMP=20260101T000000Z pjrun --jobs 4
+BOOTSTRAP_ASIDE_STAMP=20260101T000000Z pjall --jobs 4
 mkgit "$H/code/gamma" "git@github.com:gitgat/gamma.git"; mkbare mem-project-gamma
 git config --file "$H/.gitconfig" "url.$BASE/remotes/mem-project-gamma.git.insteadOf" "git@gh-mem-project-gamma:$ORG/mem-project-gamma.git"
-BOOTSTRAP_ASIDE_STAMP=20260101T000000Z pjrun --jobs 4
+BOOTSTRAP_ASIDE_STAMP=20260101T000000Z pjall --jobs 4
 RB="$H/.config/claude-memsync/routes.json"
 check "two regenerations leave two backups, the second never overwriting the first, and no bare routes.json.bak" bash -c "[ -f '$RB.bak.20260101T000000Z' ] && [ -f '$RB.bak.20260101T000000Z.1' ] && [ ! -e '$RB.bak' ] && ! grep -q project-beta '$RB.bak.20260101T000000Z' && grep -q project-beta '$RB.bak.20260101T000000Z.1' && ! grep -q project-gamma '$RB.bak.20260101T000000Z.1'"
 
@@ -1725,18 +1893,18 @@ echo "--- the org token is minted once, and a dry run creates nothing"
 pjhome tk alpha beta gamma
 KC="$BASE/keycount"; : >"$KC"
 ORGARGS=(--org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "sh -c 'echo run >>$KC; cat $BASE/app.pem'")
-pjrun --jobs 4
+pjall --jobs 4
 ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "--jobs 4 with an admin app: the key command ran exactly once for the whole run" bash -c "[ $RC -eq 0 ] && [ \$(wc -l <'$KC' | tr -d ' ') -eq 1 ]"
 pjhome tmpd alpha
 mkdir -p "$BASE/tmpd.tmp"; chmod 555 "$BASE/tmpd.tmp"
-TMPDIR="$BASE/tmpd.tmp" pjrun --dry-run --jobs 2
+TMPDIR="$BASE/tmpd.tmp" pjall --dry-run --jobs 2
 chmod 755 "$BASE/tmpd.tmp"
 check "a dry run creates no temp dir or file (it works with an unwritable TMPDIR)" bash -c "[ $RC -eq 0 ] && [ -z \"\$(ls -A '$BASE/tmpd.tmp')\" ]"
 
 echo "--- parallel: one repo fails, the others finish, every failure is reported"
 pjhome fl alpha '!bad' beta '!worse' gamma
-pjrun --jobs 4
+pjall --jobs 4
 check "a failing repo makes the run exit nonzero" [ "$RC" -ne 0 ]
 check "the failure is reported, by repo, in the summary" bash -c "printf '%s\n' \"\$1\" | grep -q 'ls-remote over gh-mem-project-bad failed' && printf '%s\n' \"\$1\" | grep -qE 'repo\(s\) failed: .*mem-project-bad'" _ "$OUT"
 check "every repo is accounted for: finished, reported failed, or listed as not attempted" bash -c "for p in alpha beta gamma worse; do [ -d '$H/.claudesync.d/project-'\$p ] || printf '%s\n' \"\$1\" | grep -qE \"(failed:.*|not attempted after the failure:.*)mem-project-\$p\" || exit 1; done" _ "$OUT"
@@ -1745,7 +1913,7 @@ check "the failed repos were not marked initialised" bash -c "[ ! -e '$H/.local/
 check "a failed run does not go on to the service step" bash -c "! printf '%s\n' \"\$1\" | grep -q '== i. Service'" _ "$OUT"
 mkbare mem-project-bad; mkbare mem-project-worse
 CRE="$(grep -c 'repo create' "$STUB_DIR/gh.log" || true)"
-pjrun --jobs 4
+pjall --jobs 4
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 check "after the cause is fixed the same command completes (exit 0)" [ "$RC" -eq 0 ]
 check "... and the re-run creates nothing twice: no second repo create, no second deploy key for the ones that were done" bash -c "[ \$(grep -c 'repo create' '$STUB_DIR/gh.log') -eq $CRE ] && [ \$(grep -c 'deploy-key add' '$STUB_DIR/gh.log') -eq \$(ls '$H/.ssh' | grep -c '_ed25519\$') ] && printf '%s\n' \"\$1\" | grep -q 'project-alpha already initialised'" _ "$OUT"
@@ -1758,16 +1926,17 @@ pjdoc() { # name: a HOME for the personal-dev prompt with three own checkouts un
 }
 pjdoc doc-pj1
 DOC_WS="$H/code" DOC_PROJECTS="alpha beta" rundoc 3
-check "PROJECTS=\"alpha beta\" becomes two --project flags: those two are selected, the third is skipped by choice" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q 'selected projects: alpha beta' && printf '%s\n' \"\$1\" | grep -q 'skipped by choice: gamma'" _ "$OUT"
+check "PROJECTS=\"alpha beta\" becomes two --project flags: those two are selected, the third is found and not chosen" bash -c "[ $RC -eq 0 ] && grep -qx '  selected projects: alpha beta' <<<\"\$1\" && ! grep -q 'skipped by choice' <<<\"\$1\" && grep -qxF '    $H/code/gamma  --project gamma' <<<\"\$1\"" _ "$OUT"
 pjdoc doc-pj2
 DOC_WS="$H/code" DOC_SKIP="alpha" rundoc 3
-check "SKIP_PROJECTS=\"alpha\" becomes --skip-project: the other two are selected" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q 'selected projects: beta gamma' && printf '%s\n' \"\$1\" | grep -q 'skipped by choice: alpha'" _ "$OUT"
+check "SKIP_PROJECTS=\"alpha\" becomes --skip-project: alpha is skipped by choice, the other two are not chosen by that alone" bash -c "[ $RC -eq 0 ] && grep -qx '  selected projects: none' <<<\"\$1\" && grep -qx '  skipped by choice: alpha' <<<\"\$1\" && grep -qxF '    $H/code/beta  --project beta' <<<\"\$1\" && grep -qxF '    $H/code/gamma  --project gamma' <<<\"\$1\"" _ "$OUT"
 pjdoc doc-pj3
 DOC_WS="$H/code" DOC_PROJECTS="alpha beta" DOC_SKIP="beta" rundoc 3
-check "PROJECTS=\"alpha beta\" with SKIP_PROJECTS=\"beta\": alpha is selected, the other two are skipped by choice" selected alpha "beta gamma"
+check "PROJECTS=\"alpha beta\" with SKIP_PROJECTS=\"beta\": alpha is selected, beta is skipped by choice" selected alpha beta
+check "... and the third is found and not chosen" grep -qxF "    $H/code/gamma  --project gamma" <<<"$OUT"
 pjdoc doc-pj4
 DOC_WS="$H/code" DOC_LITERAL=1 rundoc 3
-check "the doc's own empty defaults (PROJECTS=\"\", SKIP_PROJECTS=\"\") run as written: nothing skipped by choice" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'skipped by choice'" _ "$OUT"
+check "the doc's own empty defaults (PROJECTS=\"\", SKIP_PROJECTS=\"\") run as written: none is chosen on a new host, nothing skipped by choice" bash -c "[ $RC -eq 0 ] && grep -qx '  selected projects: none' <<<\"\$1\" && grep -qxF '    $H/code/alpha  --project alpha' <<<\"\$1\" && ! grep -q 'skipped by choice' <<<\"\$1\"" _ "$OUT"
 
 echo "--- exit codes: a missing, malformed or conflicting flag is a usage error (2); a runtime failure is 1"
 newhome xc
@@ -1878,7 +2047,7 @@ check "an apps.json that cannot be read is a refusal that says so (not 'no entry
 if [ "$(id -u)" -ne 0 ]; then
   pjhome sd alpha; D="$H/.claudesync.d/project-alpha"
   mkdir -p "$D" "$H/.local/state/claude-memsync-bootstrap"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-alpha"; chmod 000 "$D"
-  pjrun --jobs 2
+  pjall --jobs 2
   chmod 755 "$D"
   check "a half-made dir that is mode 000 (its .git cannot be looked at) is not moved: all the guards run, one refuses" bash -c "[ $RC -ne 0 ] && [ -d '$D' ] && ! ls -d '$H/.claudesync.d'/project-alpha.half-made.* >/dev/null 2>&1" _ "$OUT"
 else
