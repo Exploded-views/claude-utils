@@ -1017,15 +1017,16 @@ runboot --host testhost --role homelab --yes --no-plugin
 check "--no-plugin after an install says that the installed copy stays, and calls nothing" bash -c "[ $RC -eq 0 ] && [ ! -s '$STUB_DIR/claude.log' ] && [ -e '$H/$PMARK' ] && grep -q 'an earlier run installed it; it stays' <<<\"\$1\"" _ "$OUT"
 runboot --host testhost --role homelab --yes
 check "a rerun with our copy there installs nothing again" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && grep -q '^  already installed' <<<\"\$1\"" _ "$OUT"
+check "... and the summary says how to see whether our copy is switched on, and for every project" bash -c "grep -q 'claude plugin list.*memory-notices@claude-utils is enabled.*Scope: user' <<<\"\$1\"" _ "$(sumpart)"
 STUB_PLUGINS="  > memory-notices@other-market" runboot --host testhost --role homelab --yes
-check "a rerun with our copy and another one: a warning, and the summary names both" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && grep -q 'WARNING: .*every hook runs twice' <<<\"\$1\" && grep -qF 'plugin: installed twice, memory-notices@claude-utils and memory-notices@other-market' <<<\"\$2\"" _ "$OUT" "$(sumpart)"
+check "a rerun with our copy and another one: a warning, and the summary names both" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && grep -q 'WARNING: .*every hook runs twice if both are enabled' <<<\"\$1\" && grep -qF 'plugin: installed twice, memory-notices@claude-utils and memory-notices@other-market' <<<\"\$2\" && grep -q 'keep one that is enabled' <<<\"\$2\"" _ "$OUT" "$(sumpart)"
 # claude plugin uninstall, as the script says after --no-plugin
 : >"$STUB_DIR/claude.plugins"; : >"$STUB_DIR/claude.log"
 STUB_PLUGIN_LIST_FAIL=1 runboot --host testhost --role homelab --yes
 check "the mark alone, with no list to be had: nothing is installed, and the summary says that it is not certain" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && grep -qF 'plugin: installed by an earlier run, not checked' <<<\"\$1\"" _ "$(sumpart)"
-: >"$STUB_DIR/claude.log"
+: >"$STUB_DIR/claude.plugins"; : >"$STUB_DIR/claude.log"
 runboot --host testhost --role homelab --yes
-check "a copy that was uninstalled is installed again by a run without the flag, which says so" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -q 'it is not there any more; installing it again' <<<\"\$1\"" _ "$OUT"
+check "a copy that was uninstalled is installed again by a run without the flag, which says so" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -q 'it is not there any more' <<<\"\$1\"" _ "$OUT"
 newhome np2
 runboot --host testhost --role homelab --dry-run --no-plugin
 check "--no-plugin in a dry run: plan and summary say so, no plugin command is shown" bash -c "[ $RC -eq 0 ] && [ \$(grep -cF 'plugin: left out (--no-plugin)' <<<\"\$1\") -eq 2 ] && ! grep -q 'claude plugin' <<<\"\$1\"" _ "$OUT"
