@@ -105,11 +105,13 @@ case "$1" in
         if [ -n "${STUB_SWAP_TOKEN:-}" ]; then rm -f "$STUB_SWAP_TOKEN"; ln -s "$STUB_SWAP_TO" "$STUB_SWAP_TOKEN"; fi
         case "$name" in "${STUB_SLOW:-/}") sleep 2 ;; esac   # a slow repo: output order must not follow finish order
         # STUB_CREATE_ERR=<text>: the first STUB_CREATE_N (1) creates of a repo end with this error;
-        # STUB_CREATE_MADE=1: the repo was made all the same, only the answer was lost
+        # STUB_CREATE_MADE=1: the repo was made all the same, only the answer was lost;
+        # STUB_CREATE_ERR2=<text>: the error from the second create on
         if [ -n "${STUB_CREATE_ERR:-}" ]; then
           echo create >>"$S/$name.creates"
           if [ "$(wc -l <"$S/$name.creates")" -le "${STUB_CREATE_N:-1}" ]; then
             [ "${STUB_CREATE_MADE:-0}" = 0 ] || echo '{"private": true, "visibility": "private"}' >"$S/$name.json"
+            if [ "$(wc -l <"$S/$name.creates")" -gt 1 ]; then echo "${STUB_CREATE_ERR2:-$STUB_CREATE_ERR}" >&2; exit 1; fi
             echo "$STUB_CREATE_ERR" >&2; exit 1
           fi
         fi
@@ -1031,6 +1033,24 @@ check "a look that fails once with a passing error is made again, and the run co
 newhome gp6
 STUB_LOOK_ERR="HTTP 502: Bad Gateway (request 14041)" STUB_LOOK_N=9 homelab
 check "no answer to the look is never taken for a missing repo: nothing is made" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 0 ] && grep -q 'cannot look up' <<<\"\$1\"" _ "$OUT"
+newhome gp7
+# GitHub shows the new repo only after the second create, which it refuses because the name is taken.
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_MADE=1 STUB_CREATE_N=9 STUB_CREATE_ERR2="GraphQL: Name already exists on this account (createRepository)" STUB_LOOK_ERR="gh: Not Found (HTTP 404)" STUB_LOOK_N=2 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a repo that GitHub shows late is found after the second create, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(grep -c 'mem-infra-homelab --private' "$STUB_DIR/gh.log") -eq 2 ] && grep -q 'the create had gone through' <<<\"\$1\"" _ "$OUT"
+newhome gp8
+STUB_CREATE_ERR='Post "https://api.github.com/graphql": EOF' STUB_CREATE_MADE=1 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a connection closed before the answer to the create: the repo is found and used" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp9
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_N=9 STUB_CREATE_ERR2="GraphQL: Name already exists on this account (createRepository)" homelab
+check "a create given up does not claim that the repo is not there, and ends with GitHub's last answer" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 2 ] && grep -q 'GitHub does not show it to this token: GraphQL: Name already exists' <<<\"\$1\"" _ "$OUT"
+gpw=0
+for w in soon "5 -1" " "; do
+  gpw=$((gpw + 1)); newhome "gpw$gpw"
+  BOOTSTRAP_RETRY_WAITS="$w" homelab
+  check "waits that are not whole seconds are refused before anything is made (BOOTSTRAP_RETRY_WAITS='$w')" bash -c "[ $RC -eq 2 ] && grep -q 'BOOTSTRAP_RETRY_WAITS' <<<\"\$1\" && ! grep -qs 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
+done
 unset BOOTSTRAP_RETRY_WAITS
 
 quick_exit
@@ -1641,7 +1661,7 @@ STUB_JOINREQ_ALREADY=2 runboot --host testhost --role homelab --yes
 check "a line that merely contains the already-a-recipient words is not taken for the real message" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -q 'printed no .fingerprint'" _ "$OUT"
 newhome an2
 ORGARGS=(--org-token-cmd "secret-tool read vault://vault/item/field")
-STUB_401=2 BOOTSTRAP_TOKEN_AGE_BONUS=3600 runboot --host testhost --role homelab --yes
+STUB_401=2 BOOTSTRAP_RETRY_WAITS="0 0" BOOTSTRAP_TOKEN_AGE_BONUS=3600 runboot --host testhost --role homelab --yes
 ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "a failure that merely contains 401 inside another number (port 4010) is not an expired token" bash -c "[ $RC -ne 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'probably expired'" _ "$OUT"
 
