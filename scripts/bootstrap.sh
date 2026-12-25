@@ -2220,14 +2220,15 @@ step_plugin() {
       if done_p plugin; then
         PLUGIN_RESULT="installed by an earlier run, not checked (claude gives no list of its plugins)"
         say "  $PLUGIN_RESULT"
+        NEXT_STEPS+=("check with /plugin in Claude Code that memory-notices is there and enabled")
         return 0
       fi
       warn "claude gives no list of its plugins: cannot tell whether another memory-notices is installed"
       NEXT_STEPS+=("look for a second memory-notices in Claude Code (/plugin) and uninstall one of the two: two copies run every hook twice")
     elif [ -n "$PLUG_OTHERS" ] && [ "$PLUG_OURS" -eq 1 ]; then
       PLUGIN_RESULT="installed twice, memory-notices@claude-utils and $PLUG_OTHERS"
-      warn "memory-notices is $PLUGIN_RESULT: every hook runs twice"
-      NEXT_STEPS+=("uninstall all but one memory-notices: claude plugin uninstall <name@marketplace>")
+      warn "memory-notices is $PLUGIN_RESULT: every hook runs twice if both are enabled"
+      NEXT_STEPS+=("keep one that is enabled and has Scope: user (claude plugin list shows it) and uninstall the others: claude plugin uninstall <name@marketplace>")
       return 0
     elif [ -n "$PLUG_OTHERS" ]; then
       PLUGIN_RESULT="left out, $PLUG_OTHERS is installed already"
@@ -2236,12 +2237,17 @@ step_plugin() {
       NEXT_STEPS+=("if you want this repo's plugin instead: uninstall $PLUG_OTHERS (claude plugin uninstall <name@marketplace>), then run this script again")
       return 0
     elif done_p plugin; then
-      if [ "$PLUG_OURS" -eq 1 ]; then say "  already installed"; return 0; fi
-      say "  an earlier run installed it, but it is not there any more; installing it again (to leave it out: --no-plugin)"
+      if [ "$PLUG_OURS" -eq 1 ]; then
+        say "  already installed"
+        NEXT_STEPS+=("check with claude plugin list that memory-notices@claude-utils is enabled and has Scope: user; otherwise some or all sessions here get no memory notices")
+        return 0
+      fi
+      say "  an earlier run installed it, but it is not there any more (to leave it out: --no-plugin)"
     fi
   elif done_p plugin; then
     PLUGIN_RESULT="installed by an earlier run, not checked (claude not found)"
     say "  $PLUGIN_RESULT"
+    NEXT_STEPS+=("check with /plugin in Claude Code that memory-notices is there and enabled")
     return 0
   fi
   if [ "$BUILD_FROM_SOURCE" -eq 0 ] && { [ -z "$SRC" ] || [ ! -d "$SRC/.git" ]; }; then   # fs-ok: false skips the plugin step and says so in the next steps
