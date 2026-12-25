@@ -1497,7 +1497,7 @@ confirm_plan() {
   done
   [ -z "$CHOICE_NOTE" ] || say "  $CHOICE_NOTE"
   say "  encryption: age on every repo, recovery recipient $AGE_RECOVERY"
-  if [ "$NO_PLUGIN" -eq 1 ]; then say "  plugin: left out (--no-plugin)"; else say "  plugin: memory-notices@claude-utils"; fi
+  if [ "$NO_PLUGIN" -eq 1 ]; then say "  plugin: left out (--no-plugin)"; else say "  plugin: memory-notices@claude-utils, unless another copy is there or it can't be installed here (the summary says which)"; fi
   if [ ${#REACH_ORGS[@]} -gt 0 ] && [ ${#KEEP_OUT_OWNERS[@]} -eq 0 ]; then
     say "  suggestion: these orgs are reachable and none is kept out; to keep any out, set KEEP_OUT_OWNERS=\"${REACH_ORGS[*]}\" (or pass --keep-out-owner <org>)"
   fi
@@ -2184,41 +2184,65 @@ step_home() {
   mark home
 }
 
-# other_plugin: prints name@marketplace of a memory-notices that came from another marketplace. A second copy
-# would run every hook twice. Our own marketplace doesn't count: that is the same
-# copy, not a second one.
-other_plugin() {
-  local list
-  if ! list="$(claude plugin list </dev/null 2>/dev/null)"; then
-    warn "claude can't list its plugins: cannot tell whether another memory-notices is installed"
-    return 0
-  fi
-  printf '%s\n' "$list" | awk '{
-    for (i = 1; i <= NF; i++) if ($i ~ /^memory-notices@[A-Za-z0-9._-]+$/ && $i != "memory-notices@claude-utils" && !n++) print $i
-  }'
+# list_plugins asks claude which memory-notices are installed. It sets PLUG_OURS to 1 when ours is there, and
+# PLUG_OTHERS to the ones from other marketplaces: two copies run every hook twice. It returns 1 when claude
+# gives no list.
+PLUG_OURS=0 PLUG_OTHERS=""
+list_plugins() {
+  local list ids id
+  list="$(NO_COLOR=1 claude plugin list </dev/null 2>/dev/null)" || return 1
+  [ -n "$list" ] || return 1
+  ids="$(printf '%s\n' "$list" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^memory-notices@[A-Za-z0-9._-]+$/ && !seen[$i]++) print $i }')"
+  while IFS= read -r id; do
+    case "$id" in
+      "") ;;
+      memory-notices@claude-utils) PLUG_OURS=1 ;;
+      *) PLUG_OTHERS="${PLUG_OTHERS:+$PLUG_OTHERS and }$id" ;;
+    esac
+  done <<<"$ids"
 }
 
 PLUGIN_RESULT="memory-notices@claude-utils"   # for the summary
 step_plugin() {
   step "h. Plugin memory-notices"
-  local other
   if [ "$NO_PLUGIN" -eq 1 ]; then
     PLUGIN_RESULT="left out (--no-plugin)"
     say "  $PLUGIN_RESULT"
     if done_p plugin; then say "  an earlier run installed it; it stays (to remove it: claude plugin uninstall memory-notices@claude-utils)"; fi
     return 0
   fi
-  if done_p plugin; then say "  already installed"; return 0; fi
   if [ "$DRY_RUN" -eq 1 ]; then
+    PLUGIN_RESULT="would be memory-notices@claude-utils, unless another copy is there"
     say "  would look first whether another marketplace's memory-notices is installed, and leave this step out if so"
+    if done_p plugin; then say "  an earlier run installed ours; it would be installed again only if it is gone"; return 0; fi
   elif command -v claude >/dev/null; then
-    other="$(other_plugin)"
-    if [ -n "$other" ]; then
-      PLUGIN_RESULT="left out, $other is installed already"
-      say "  $PLUGIN_RESULT"
-      NEXT_STEPS+=("if you want this repo's plugin instead: claude plugin uninstall $other, then run this script again")
+    if ! list_plugins; then
+      if done_p plugin; then
+        PLUGIN_RESULT="installed by an earlier run, not checked (claude gives no list of its plugins)"
+        say "  $PLUGIN_RESULT"
+        return 0
+      fi
+      warn "claude gives no list of its plugins: cannot tell whether another memory-notices is installed"
+      NEXT_STEPS+=("look for a second memory-notices in Claude Code (/plugin) and uninstall one of the two: two copies run every hook twice")
+    elif [ -n "$PLUG_OTHERS" ] && [ "$PLUG_OURS" -eq 1 ]; then
+      PLUGIN_RESULT="installed twice, memory-notices@claude-utils and $PLUG_OTHERS"
+      warn "memory-notices is $PLUGIN_RESULT: every hook runs twice"
+      NEXT_STEPS+=("uninstall all but one memory-notices: claude plugin uninstall <name@marketplace>")
       return 0
+    elif [ -n "$PLUG_OTHERS" ]; then
+      PLUGIN_RESULT="left out, $PLUG_OTHERS is installed already"
+      say "  $PLUGIN_RESULT"
+      NEXT_STEPS+=("check with claude plugin list that $PLUG_OTHERS is enabled and has Scope: user; otherwise some or all sessions here get no memory notices")
+      NEXT_STEPS+=("if you want this repo's plugin instead: uninstall $PLUG_OTHERS (claude plugin uninstall <name@marketplace>), then run this script again")
+      return 0
+    elif done_p plugin; then
+      if [ "$PLUG_OURS" -eq 1 ]; then say "  already installed"; return 0; fi
+      say "  an earlier run installed it, but it is not there any more; installing it again (to leave it out: --no-plugin)"
     fi
+  elif done_p plugin; then
+    PLUGIN_RESULT="installed by an earlier run, not checked (claude not found)"
+    say "  $PLUGIN_RESULT"
+    return 0
   fi
   if [ "$BUILD_FROM_SOURCE" -eq 0 ] && { [ -z "$SRC" ] || [ ! -d "$SRC/.git" ]; }; then   # fs-ok: false skips the plugin step and says so in the next steps
     PLUGIN_RESULT="not installed, see the next steps"
