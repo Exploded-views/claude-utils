@@ -339,6 +339,31 @@ func TestSync_ForeignWriterPauseOutlastsTheWriter(t *testing.T) {
 	}
 }
 
+// A paused repo's record of the last sync stays as it was: written anew during
+// the pause it would forget a note deleted meanwhile, and that note came back.
+func TestSync_DeleteDuringAForeignWriterPauseIsKept(t *testing.T) {
+	h, cfgs, bares := routedSyncHost(t)
+	setForeign(t, cfgs["b"], foreign.Writer{SystemdUnit: "old-sync.timer"})
+	h.setUnit("old-sync.timer", "disabled")
+	const note = "projects/-b/memory/note-b.md"
+	if code, out := syncOnce(t, "--once"); code != 0 || !strings.Contains(bareFiles(t, bares["b"]), note) {
+		t.Fatalf("exit %d, stdout %q, want the note pushed", code, out)
+	}
+	h.setUnit("old-sync.timer", "enabled")
+	local := filepath.Join(cfgs["b"].ClaudeProjectsDir, "-b", "memory", "note-b.md")
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	wantOnlyBFailed(t, bares, "foreign writer", "--once", "--ignore-foreign-writers")
+	h.setUnit("old-sync.timer", "disabled")
+	if code, out := syncOnce(t, "--once", "--ignore-foreign-writers"); code != 0 {
+		t.Fatalf("after the cleanup: exit %d, stdout %q", code, out)
+	}
+	if _, err := os.Stat(local); err == nil || strings.Contains(bareFiles(t, bares["b"]), note) {
+		t.Error("the deleted note came back")
+	}
+}
+
 // A pause the service left is not lifted by a timer either.
 func TestSync_KeepsThePauseOfAStoppedService(t *testing.T) {
 	_, cfgs, bares := routedSyncHost(t)
