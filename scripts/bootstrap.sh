@@ -13,7 +13,7 @@
 #                  | --org-token-cmd "<argv>" | --org-app <name>
 #                [--org-app-id <id> --org-app-key-cmd "<argv>"]
 #                [--check-app <name> --check-app-id <id> --check-key-file <path>]
-#                [--allow-org <org>]... [--dry-run] [--yes]
+#                [--allow-org <org>]... [--no-plugin] [--dry-run] [--yes]
 #
 # Exit codes: 0 ok, 1 error, 2 usage, 3 paused (needs a human; run it again).
 #
@@ -840,6 +840,7 @@ jr_kill_all() { # stop every job still running, with its children; wait for them
 # a dry run leaves it, so the same token serves the dry run and the real run).
 # ---------------------------------------------------------------------------
 DELETE_TOKEN_FILE=0 TOKEN_FILE_ARMED=0
+NO_PLUGIN=0
 secure_delete() { # file: remove it; where shred exists, overwrite it first as an extra (SSDs and APFS give no guarantee)
   local f="$1"
   [ -e "$f" ] || [ -L "$f" ] || return 0   # fs-ok: only decides whether there is something to delete
@@ -953,6 +954,7 @@ while [ $# -gt 0 ]; do
     --allow-org)  [ $# -ge 2 ] || usage; ALLOW_ORGS+=("$(lower "$2")"); shift 2 ;;
     --split-args-json) [ $# -ge 2 ] || usage; split_args json "$2"; exit $? ;;   # test hook
     --delete-org-token-file) DELETE_TOKEN_FILE=1; shift ;;
+    --no-plugin)  NO_PLUGIN=1; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
     --yes)        YES=1; shift ;;
     -h | --help)  usage ;;
@@ -1321,7 +1323,7 @@ preflight() {
   [ -z "$CHECK_APP" ] || check_key_file
   admin_entry_add
   check_org_scope
-  command -v claude >/dev/null || warn "claude not found on PATH; the plugin step will be skipped"
+  [ "$NO_PLUGIN" -eq 1 ] || command -v claude >/dev/null || warn "claude not found on PATH; the plugin step will be skipped"
 
   # Predecessor writers: refuse while any is configured or active.
   guard no_old_config 
@@ -1495,6 +1497,7 @@ confirm_plan() {
   done
   [ -z "$CHOICE_NOTE" ] || say "  $CHOICE_NOTE"
   say "  encryption: age on every repo, recovery recipient $AGE_RECOVERY"
+  if [ "$NO_PLUGIN" -eq 1 ]; then say "  plugin: left out (--no-plugin)"; else say "  plugin: memory-notices@claude-utils"; fi
   if [ ${#REACH_ORGS[@]} -gt 0 ] && [ ${#KEEP_OUT_OWNERS[@]} -eq 0 ]; then
     say "  suggestion: these orgs are reachable and none is kept out; to keep any out, set KEEP_OUT_OWNERS=\"${REACH_ORGS[*]}\" (or pass --keep-out-owner <org>)"
   fi
@@ -2181,15 +2184,49 @@ step_home() {
   mark home
 }
 
+# other_plugin: prints name@marketplace of a memory-notices that came from another marketplace. A second copy
+# would run every hook twice. Our own marketplace doesn't count: installing from it again brings it up to date.
+other_plugin() {
+  local list
+  if ! list="$(claude plugin list </dev/null 2>/dev/null)"; then
+    warn "claude can't list its plugins: cannot tell whether another memory-notices is installed"
+    return 0
+  fi
+  printf '%s\n' "$list" | awk '{
+    for (i = 1; i <= NF; i++) if ($i ~ /^memory-notices@[A-Za-z0-9._-]+$/ && $i != "memory-notices@claude-utils" && !n++) print $i
+  }'
+}
+
+PLUGIN_RESULT="memory-notices@claude-utils"   # for the summary
 step_plugin() {
   step "h. Plugin memory-notices"
+  local other
+  if [ "$NO_PLUGIN" -eq 1 ]; then
+    PLUGIN_RESULT="left out (--no-plugin)"
+    say "  $PLUGIN_RESULT"
+    if done_p plugin; then say "  an earlier run installed it; it stays (to remove it: claude plugin uninstall memory-notices@claude-utils)"; fi
+    return 0
+  fi
   if done_p plugin; then say "  already installed"; return 0; fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    say "  would look first whether another marketplace's memory-notices is installed, and leave this step out if so"
+  elif command -v claude >/dev/null; then
+    other="$(other_plugin)"
+    if [ -n "$other" ]; then
+      PLUGIN_RESULT="left out, $other is installed already"
+      say "  $PLUGIN_RESULT"
+      NEXT_STEPS+=("if you want this repo's plugin instead: claude plugin uninstall $other, then run this script again")
+      return 0
+    fi
+  fi
   if [ "$BUILD_FROM_SOURCE" -eq 0 ] && { [ -z "$SRC" ] || [ ! -d "$SRC/.git" ]; }; then   # fs-ok: false skips the plugin step and says so in the next steps
+    PLUGIN_RESULT="not installed, see the next steps"
     say "  plugin step skipped: a prebuilt install has no source checkout"
     NEXT_STEPS+=("install the plugin from a clone of the matching commit: claude plugin marketplace add <clone> && claude plugin install memory-notices@claude-utils")
     return 0
   fi
   if [ "$DRY_RUN" -eq 0 ] && ! command -v claude >/dev/null; then
+    PLUGIN_RESULT="not installed, see the next steps"
     warn "claude not found; skipping the plugin"
     NEXT_STEPS+=("install Claude Code, then: claude plugin marketplace add $SRC && claude plugin install memory-notices@claude-utils")
     return 0
@@ -2230,6 +2267,7 @@ step_summary() {
   say "  repos:"
   for i in "${!R_NAMES[@]}"; do say "    $ORG/${R_NAMES[$i]} (${R_KINDS[$i]})"; done
   say "  keys created (names only): ${KEYS_CREATED[*]:-none this run}"
+  say "  plugin: $PLUGIN_RESULT"
   say "  doctor: $DOCTOR_RESULT"
   org_banner
   if [ ${#PENDING_JOINS[@]} -gt 0 ]; then
@@ -2237,7 +2275,7 @@ step_summary() {
     for i in "${!PENDING_JOINS[@]}"; do say "    ${PENDING_JOINS[$i]}"; done
   fi
   say "  next:"
-  say "    - run /reload-plugins in each open Claude session, or restart the sessions, so the memory-notices hooks load"
+  [ "$NO_PLUGIN" -eq 1 ] || say "    - run /reload-plugins in each open Claude session, or restart the sessions, so the memory-notices hooks load"
   for i in ${NEXT_STEPS[@]+"${!NEXT_STEPS[@]}"}; do say "    - ${NEXT_STEPS[$i]}"; done
   [ ${#PENDING_JOINS[@]} -eq 0 ] || say "    - after the join is accepted: claude-memsync status"
 }
