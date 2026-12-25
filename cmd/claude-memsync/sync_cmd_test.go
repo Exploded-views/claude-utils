@@ -409,6 +409,8 @@ func TestSync_WrongUsage(t *testing.T) {
 		{"--once", "--bogus"},
 		{"--once", "--repo", "nope"},
 		{"--once", "extra"},
+		{"--once", "--repo", ""},
+		{"--once", "--timeout", "-1s"},
 	} {
 		var code int
 		out, errs := captureBoth(t, func() { code = runSync(args) })
@@ -421,6 +423,67 @@ func TestSync_WrongUsage(t *testing.T) {
 	}
 	if bareHead(t, bares["a"]) != head {
 		t.Error("a refused command pushed")
+	}
+}
+
+// The advice must not be a command that drops the flags of this one, and the
+// help must hold for a host with a routes file.
+func TestSync_PauseAdviceAndHelp(t *testing.T) {
+	h, cfgs, _ := routedSyncHost(t)
+	setForeign(t, cfgs["b"], foreign.Writer{SystemdUnit: "old-sync.timer"})
+	h.setUnit("old-sync.timer", "enabled")
+	syncOnce(t, "--once")
+	h.setUnit("old-sync.timer", "disabled")
+	code, out := syncOnce(t, "--once")
+	if code != 1 || !strings.Contains(out, "check that the writer is off") || strings.Contains(out, "claude-memsync sync") {
+		t.Errorf("exit %d, stdout %q", code, out)
+	}
+	_, errs := captureBoth(t, func() { runSync([]string{"-h"}) })
+	if !strings.Contains(errs, "still holds it") {
+		t.Errorf("help: %q", errs)
+	}
+}
+
+// A single repo has no hold behind the flag: it must not sync past a writer
+// that is still there.
+func TestSync_SingleRepoPauseIsNotEndedWhileTheWriterIsActive(t *testing.T) {
+	cfg, bare := singleSyncHost(t)
+	h := useFakeHost(t)
+	setForeign(t, cfg, foreign.Writer{SystemdUnit: "old-sync.timer"})
+	syncNote(t, cfg, "p1", "local.md", "from here\n")
+	h.setUnit("old-sync.timer", "enabled")
+	syncOnce(t, "--once")
+	head := bareHead(t, bare)
+	code, out := syncOnce(t, "--once", "--ignore-foreign-writers")
+	if code != 1 || !strings.Contains(out, "foreign writer") || bareHead(t, bare) != head {
+		t.Fatalf("exit %d, stdout %q", code, out)
+	}
+	if _, err := os.Stat(foreignHeldPath(cfg.SyncDir)); err != nil {
+		t.Errorf("the pause is gone: %v", err)
+	}
+}
+
+// A repo that failed the check is held, as by the service: switching
+// privateOnly off does not let the next run push it.
+func TestSync_FailedPrivateOnlyCheckHoldsTheRepo(t *testing.T) {
+	_, cfgs, bares := routedSyncHost(t)
+	b := cfgs["b"]
+	b.PrivateOnly, b.RemoteURL = true, bares["b"]
+	if err := config.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	wantOnlyBFailed(t, bares, "private", "--once")
+	rec, err := os.ReadFile(loopFailedPath(b.SyncDir))
+	if err != nil || !isHeldRecord(rec) {
+		t.Fatalf("no hold record: %q %v", rec, err)
+	}
+	b.PrivateOnly = false
+	if err := config.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	wantOnlyBFailed(t, bares, "held", "--once")
+	if got, err := os.ReadFile(loopFailedPath(b.SyncDir)); err != nil || string(got) != string(rec) {
+		t.Errorf("the hold record changed: %q %v", got, err)
 	}
 }
 
