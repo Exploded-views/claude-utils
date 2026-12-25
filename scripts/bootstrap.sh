@@ -992,6 +992,9 @@ validate_flags() {
     [1-8]) ;;
     *) udie "--jobs must be an integer from 1 to 8 (got '$JOBS')" ;;
   esac
+  re='^ *[0-9]+( +[0-9]+)* *$'
+  [ -z "${BOOTSTRAP_RETRY_WAITS:-}" ] || [[ $BOOTSTRAP_RETRY_WAITS =~ $re ]] ||
+    udie "BOOTSTRAP_RETRY_WAITS must be whole seconds with spaces between them, like '5 15' (got '$BOOTSTRAP_RETRY_WAITS')"
   for v in "$ORG_TOKEN_FILE" "$ORG_TOKEN_CMD" "$ORG_APP"; do [ -z "$v" ] || n_tok=$((n_tok + 1)); done
   [ "$n_tok" -le 1 ] || udie "give only one of --org-token-file, --org-token-cmd or --org-app"
   [ "$n_tok" -eq 1 ] || udie "--org-token-file <path>, --org-token-cmd \"<argv>\" or --org-app <name> is required: every org operation uses that token, never the ambient gh login"
@@ -1960,13 +1963,13 @@ token_hint() {
 
 # passing_error <gh output>: an error that goes away by itself: GitHub's "Something went wrong", a 5xx, a
 # connection that broke or ran out of time. Never a refusal (any HTTP 4xx) and never a rate limit, which
-# asking again soon makes worse. No pattern may match a repo's name, which the text can hold.
+# asking again soon makes worse. No pattern may match a repo's or an owner's name, which the text can hold.
 passing_error() {
   if printf '%s' "$1" | grep -qiE 'HTTP 4[0-9][0-9]|rate limit'; then return 1; fi
-  printf '%s' "$1" | grep -qiE 'something went wrong while executing|(HTTP|status code:) 50[0234]| timeout|\.timeout exceeded|deadline exceeded|timed out|connection (reset|refused)|unexpected EOF|error connecting to'
+  printf '%s' "$1" | grep -qiE 'something went wrong while executing|(HTTP|status code:) 50[0234]|(i/o|handshake) timeout|timeout awaiting|\.timeout exceeded|deadline exceeded|timed out|connection (reset|refused)|unexpected EOF|: EOF$|error connecting to'
 }
 
-# The seconds to wait after a passing error, one try for each number.
+# The seconds to wait after a passing error: a create is tried once for each number, a look once more.
 RETRY_WAITS="${BOOTSTRAP_RETRY_WAITS:-5 15}"
 
 # repo_there <name>: 0 when the repo exists, 1 when GitHub says that it doesn't. After a passing error it
@@ -2004,7 +2007,8 @@ repo_make() {
     sleep "$w"
     if repo_there "$1"; then say "  $1 is there: the create had gone through"; return 0; fi
   done
-  die "cannot create $ORG/$1: $tries tries failed, and it is not there. It is safe to run the same command again later."
+  die "cannot create $ORG/$1: $tries tries failed, and GitHub does not show it to this token: $out
+  It is safe to run the same command again later."
 }
 
 repo_ensure_job() { # index
