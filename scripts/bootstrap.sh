@@ -5,8 +5,10 @@
 #                [--sha <commit>] [--prebuilt-dir <dir>]
 #                [--workspace <dir>]... [--own-owner <owner>]...
 #                [--keep-out-owner <owner>]... [--keep-out-term <term>]...   (optional)
-#                [--project <name>]... [--skip-project <name>]...   (optional, personal-dev: which
-#                  checkouts get a mem-project repo, by repo name as the plan shows it; skip wins)
+#                [--project <name>]... [--skip-project <name>]... [--all-projects]   (optional,
+#                  personal-dev: which checkouts get a mem-project repo, by repo name as the plan
+#                  shows it. A found checkout is chosen only if --project names it, routes.json on
+#                  this host already routes it, or --all-projects is given; --skip-project wins)
 #                [--jobs <1-8>]   (per-repo steps at once; default 4)
 #                [--repo-url <url>]
 #                --org-token-file <path> [--delete-org-token-file]
@@ -37,7 +39,7 @@ esac
 # ---------------------------------------------------------------------------
 # Role table. Edit here. A role lists repos as "key:kind:repo-name" and names
 # the repo key the home folder is pinned to. personal-dev also discovers one
-# mem-project-<name> repo per own git checkout (see discover_projects).
+# mem-project-<name> repo per chosen own git checkout (see discover_projects).
 # Client and coordination repos (mem-client-*, mem-orch-*) are never allowed.
 # ---------------------------------------------------------------------------
 ROLE_homelab_REPOS="personal:personal:mem-personal infra-homelab:infra:mem-infra-homelab"
@@ -50,7 +52,7 @@ GITHUB_FP="SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
 UTILS_URL="${CLAUDE_UTILS_URL:-https://github.com/Exploded-views/claude-utils}"
 
 HOST="" ROLE="" SHA="" SHA_GIVEN=0 PREBUILT_DIR="" PB_VER="" ORG="" AGE_RECOVERY="" DRY_RUN=0 YES=0
-PROJECTS_SEL=() SKIP_PROJECTS=() JOBS=4
+PROJECTS_SEL=() SKIP_PROJECTS=() ALL_PROJECTS=0 JOBS=4
 WORKSPACES=() OWN_OWNERS=() KEEP_OUT_OWNERS=() KEEP_OUT_TERMS=() ALLOW_ORGS=() ORG_TOKEN_FILE="" ORG_TOKEN_CMD="" ORG_APP=""
 ORG_APP_ID="" ORG_APP_KEY_CMD="" CHECK_APP="" CHECK_APP_ID="" CHECK_KEY_FILE="" APP_API_BASE="${BOOTSTRAP_APP_API_BASE:-}" ADMIN_WRITTEN=0
 
@@ -58,6 +60,9 @@ R_KEYS=() R_NAMES=() R_KINDS=()   # planned repos (parallel arrays)
 RULE_LINES=""                     # "pin|folder|key" and "remote|host/owner/repo|key"
 NOT_SYNCED=""                     # human-readable list
 KEYS_CREATED=() PENDING_JOINS=() NEXT_STEPS=() CHOICE_NOTE=""
+FOUND_NOT_CHOSEN=""               # lines "path  --project name"
+LOSES_ROUTE=""                    # project names routes.json routes today and the plan leaves out
+CHANGES_HANDS=""                  # lines: a memory repo that a named checkout of another owner takes over
 
 BIN="$HOME/.local/bin"
 XDG_CFG="${XDG_CONFIG_HOME:-$HOME/.config}"   # where claude-memsync keeps its config: $XDG_CONFIG_HOME, else ~/.config, on every OS
@@ -943,6 +948,7 @@ while [ $# -gt 0 ]; do
     --keep-out-term | --deny-term) [ $# -ge 2 ] || usage; KEEP_OUT_TERMS+=("$(lower "$2")"); shift 2 ;;
     --project)    [ $# -ge 2 ] || usage; PROJECTS_SEL+=("$(lower "$2")"); shift 2 ;;
     --skip-project) [ $# -ge 2 ] || usage; SKIP_PROJECTS+=("$(lower "$2")"); shift 2 ;;
+    --all-projects) ALL_PROJECTS=1; shift ;;
     --jobs)       [ $# -ge 2 ] || usage; JOBS="$2"; shift 2 ;;
     --repo-url)   [ $# -ge 2 ] || usage; UTILS_URL="$2"; shift 2 ;;
     --org-token-file) [ $# -ge 2 ] || usage; ORG_TOKEN_FILE="$2"; shift 2 ;;
@@ -986,8 +992,11 @@ validate_flags() {
   re='^[A-Za-z0-9][A-Za-z0-9-]*$'
   [[ $ORG =~ $re ]] || udie "bad --org '$ORG'"
   guard_ok org_not_kept_out "$ORG" || udie "${GUARD_REASON:-$GUARD_WHY}"
-  if [ "$ROLE" != personal-dev ] && [ $((${#PROJECTS_SEL[@]} + ${#SKIP_PROJECTS[@]})) -gt 0 ]; then
-    udie "--project / --skip-project choose among discovered checkouts, which only --role personal-dev has"
+  if [ "$ROLE" != personal-dev ] && [ $((${#PROJECTS_SEL[@]} + ${#SKIP_PROJECTS[@]} + ALL_PROJECTS)) -gt 0 ]; then
+    udie "--project / --skip-project / --all-projects choose among discovered checkouts, which only --role personal-dev has"
+  fi
+  if [ "$ALL_PROJECTS" -eq 1 ] && [ ${#PROJECTS_SEL[@]} -gt 0 ]; then
+    udie "--all-projects takes every checkout and --project names single ones: give only one of the two"
   fi
   case "$JOBS" in
     [1-8]) ;;
@@ -1399,10 +1408,72 @@ half_made_aside() {
 esc_folder() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 
 
+# routed_rules <routes.json>: one line "<repo key>|<remote, lowercased>" for each rule that names a
+# repo. Exit 1 when it is not a plain file that can be read and parsed into that shape. Nothing of the
+# file is printed on failure.
+routed_rules() {
+  python3 -I -c 'import json, os, stat, sys
+def clean(s):
+    return "".join(c if c.isprintable() and c not in "| " else "?" for c in s)
+try:
+    if not stat.S_ISREG(os.stat(sys.argv[1]).st_mode):
+        raise ValueError
+    with open(sys.argv[1], "rb") as f:
+        rules = json.load(f).get("routes", [])
+    if not isinstance(rules, list):
+        raise ValueError
+    out = []
+    for r in rules:
+        if not isinstance(r, dict) or not all(isinstance(r.get(k, ""), str) for k in ("repo", "remote")):
+            raise ValueError
+        if r.get("repo"):
+            out.append(clean(r["repo"]) + "|" + clean(r.get("remote", "").lower()))
+    print("\n".join(out))
+except Exception:
+    sys.exit(1)' "$1"
+}
+
+# routed_here <key> <owner> <repo> <routed_rules output>: does this host route this very checkout?
+# Once any rule for the key names a remote, that says whose repo it is, and only that remote counts:
+# another owner's repo of the same name must not slip into an existing memory repo.
+routed_here() {
+  local want="github.com/$2/$3" k r named=0 bare=0
+  while IFS='|' read -r k r; do
+    [ "$k" = "$1" ] || continue
+    if [ -z "$r" ]; then bare=1; continue; fi
+    named=1
+    [ "$r" != "$want" ] || return 0
+  done <<<"$4"
+  [ "$named" -eq 0 ] && [ "$bare" -eq 1 ]
+}
+
+# routed_owner <key> <routed_rules output>: the remote this host routes to that key, if a rule names one.
+routed_owner() {
+  local k r
+  while IFS='|' read -r k r; do
+    if [ "$k" = "$1" ] && [ -n "$r" ]; then printf '%s' "$r"; return 0; fi
+  done <<<"$2"
+}
+
+# say_not_chosen: the checkouts left alone, for the plan and again for the summary.
+say_not_chosen() {
+  [ -n "$FOUND_NOT_CHOSEN" ] || return 0
+  say "  found, not chosen (nothing is made for them; add with):"
+  printf '%s' "$FOUND_NOT_CHOSEN"
+}
+
 discover_projects() {
   step "Plan: workspaces and project discovery"
   local w ws="" d p remote owner repo rest key name x
-  local c_repo=() c_name=() c_key=() c_rule=() i sel skipped="" chose=0
+  local c_repo=() c_name=() c_key=() c_rule=() c_path=() c_routed=() c_other=() i at is other sel skipped="" selected="" left=""
+  local rs routed="" k
+  # What this host routes today, read before anything is chosen. "Cannot tell" is never "nothing".
+  rs="$(g_state "$ROUTES")" || die "cannot tell whether $ROUTES exists; it is left as it is"
+  case "$rs" in
+    ABSENT) ;;
+    PRESENT) routed="$(routed_rules "$ROUTES")" || die "cannot read the rules in $ROUTES (not a readable JSON file with a list of rules); it is left as it is" ;;
+    *) die "$ROUTES is a dangling symlink; it is left as it is" ;;
+  esac
   if [ ${#WORKSPACES[@]} -eq 0 ] && [ -t 0 ]; then
     say "  Workspace parent folders (not git repos), one per line, empty line to finish:"
     while printf '  workspace> ' && IFS= read -r w && [ -n "$w" ]; do WORKSPACES+=("$w"); done
@@ -1448,36 +1519,62 @@ $ws" seen="" checkouts
 "; continue
     fi
     in_list "$key" ${R_KEYS[@]+"${R_KEYS[@]}"} && continue
-    in_list "$repo" ${c_repo[@]+"${c_repo[@]}"} && continue
-    c_repo+=("$repo"); c_name+=("$name"); c_key+=("$key"); c_rule+=("remote|github.com/$owner/$repo|$key")
-    seen="$seen $repo"
+    is=0 other=""
+    if routed_here "$key" "$owner" "$repo" "$routed"; then is=1; else other="$(routed_owner "$key" "$routed")"; fi
+    # one checkout per repo name: the first one found, but a routed one beats one that is not
+    at=-1
+    for i in ${c_repo[@]+"${!c_repo[@]}"}; do
+      [ "${c_repo[$i]}" != "$repo" ] || at="$i"
+    done
+    if [ "$at" -lt 0 ]; then
+      c_repo+=("$repo"); c_name+=("$name"); c_key+=("$key"); c_rule+=("remote|github.com/$owner/$repo|$key")
+      c_path+=("$p"); c_routed+=("$is"); c_other+=("$other")
+      seen="$seen $repo"
+    elif [ "$is" -eq 1 ] && [ "${c_routed[$at]}" -eq 0 ]; then
+      c_rule[$at]="remote|github.com/$owner/$repo|$key"; c_path[$at]="$p"; c_routed[$at]=1; c_other[$at]=""
+    fi
   done <<<"$checkouts"
   say "  own projects found:${seen:- none}"
   # --project / --skip-project: every name must be one of the checkouts found.
-  # With both, a project is planned when it is named and not skipped.
+  # A project is planned when it is named, routed here already, or all are asked for; skip wins.
   for x in ${PROJECTS_SEL[@]+"${PROJECTS_SEL[@]}"} ${SKIP_PROJECTS[@]+"${SKIP_PROJECTS[@]}"}; do
-    chose=1
     in_list "$x" ${c_repo[@]+"${c_repo[@]}"} || die "unknown project '$x' (known:${seen:- none})"
   done
-  seen=""
   for i in ${c_repo[@]+"${!c_repo[@]}"}; do
-    sel=1
-    if [ ${#PROJECTS_SEL[@]} -gt 0 ]; then in_list "${c_repo[$i]}" "${PROJECTS_SEL[@]}" || sel=0; fi
-    if [ ${#SKIP_PROJECTS[@]} -gt 0 ]; then ! in_list "${c_repo[$i]}" "${SKIP_PROJECTS[@]}" || sel=0; fi
-    if [ "$sel" -eq 1 ]; then
+    sel="$ALL_PROJECTS"
+    [ -z "${c_other[$i]}" ] || sel=0   # the memory repo holds another owner's project: only a name puts this one there
+    [ "${c_routed[$i]}" -eq 0 ] || sel=1
+    if [ ${#PROJECTS_SEL[@]} -gt 0 ] && in_list "${c_repo[$i]}" "${PROJECTS_SEL[@]}"; then sel=1; fi
+    if [ ${#SKIP_PROJECTS[@]} -gt 0 ] && in_list "${c_repo[$i]}" "${SKIP_PROJECTS[@]}"; then
+      skipped="$skipped ${c_repo[$i]}"
+    elif [ "$sel" -eq 1 ]; then
       add_repo "${c_key[$i]}" project "${c_name[$i]}"
       RULE_LINES="${RULE_LINES}${c_rule[$i]}
 "
-      seen="$seen ${c_repo[$i]}"
+      selected="$selected ${c_repo[$i]}"
+      [ -z "${c_other[$i]}" ] || CHANGES_HANDS="${CHANGES_HANDS}  ${c_name[$i]} changes from ${c_other[$i]} to $(cut -d'|' -f2 <<<"${c_rule[$i]}"); the notes in it stay
+"
     else
-      skipped="$skipped ${c_repo[$i]}"
+      left="$left ${c_repo[$i]}"
+      FOUND_NOT_CHOSEN="${FOUND_NOT_CHOSEN}    ${c_path[$i]}  --project ${c_repo[$i]}
+"
+      [ -z "${c_other[$i]}" ] || FOUND_NOT_CHOSEN="${FOUND_NOT_CHOSEN}      (${c_name[$i]} holds the notes of ${c_other[$i]}; naming this one puts its notes there too)
+"
     fi
   done
-  if [ "$chose" -eq 1 ]; then
-    say "  selected projects:${seen:- none}"
-    say "  skipped by choice:${skipped:- none}"
-    CHOICE_NOTE="projects: ${#R_KEYS[@]} repos planned; skipped by choice:${skipped:- none}"
-  fi
+  # whatever the reason, a project routed today and not planned stops syncing on this host: say so
+  while IFS='|' read -r k x; do
+    case "$k" in project-*) ;; *) continue ;; esac
+    in_list "$k" ${R_KEYS[@]+"${R_KEYS[@]}"} && continue
+    case "$LOSES_ROUTE " in *" ${k#project-} "*) continue ;; esac
+    LOSES_ROUTE="$LOSES_ROUTE ${k#project-}"
+  done <<<"$routed"
+  say "  selected projects:${selected:- none}"
+  [ ${#SKIP_PROJECTS[@]} -eq 0 ] || say "  skipped by choice:$skipped"
+  say_not_chosen
+  CHOICE_NOTE="projects: ${#R_KEYS[@]} repos planned"
+  [ ${#SKIP_PROJECTS[@]} -eq 0 ] || CHOICE_NOTE="$CHOICE_NOTE; skipped by choice:$skipped"
+  [ -z "$left" ] || CHOICE_NOTE="$CHOICE_NOTE; found, not chosen:$left"
   if [ -n "$NOT_SYNCED" ]; then say "  not synced:"; printf '%s' "$NOT_SYNCED"; fi
   say "  related suggestions: not built yet"
 }
@@ -1560,6 +1657,8 @@ confirm_plan() {
     if [ "$t" = pin ]; then say "    folder $a -> $b"; else say "    remote $a -> $b"; fi
   done
   [ -z "$CHOICE_NOTE" ] || say "  $CHOICE_NOTE"
+  [ -z "$LOSES_ROUTE" ] || say "  loses its route on this host:$LOSES_ROUTE"
+  printf '%s' "$CHANGES_HANDS"
   say "  encryption: age on every repo, recovery recipient $AGE_RECOVERY"
   if [ ${#REACH_ORGS[@]} -gt 0 ] && [ ${#KEEP_OUT_OWNERS[@]} -eq 0 ]; then
     say "  suggestion: these orgs are reachable and none is kept out; to keep any out, set KEEP_OUT_OWNERS=\"${REACH_ORGS[*]}\" (or pass --keep-out-owner <org>)"
@@ -2297,6 +2396,9 @@ step_summary() {
   for i in "${!R_NAMES[@]}"; do say "    $ORG/${R_NAMES[$i]} (${R_KINDS[$i]})"; done
   say "  keys created (names only): ${KEYS_CREATED[*]:-none this run}"
   say "  doctor: $DOCTOR_RESULT"
+  say_not_chosen
+  [ -z "$LOSES_ROUTE" ] || say "  loses its route on this host:$LOSES_ROUTE"
+  printf '%s' "$CHANGES_HANDS"
   org_banner
   if [ ${#PENDING_JOINS[@]} -gt 0 ]; then
     say "  pending join requests (a member host must accept):"

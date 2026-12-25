@@ -214,7 +214,7 @@ CHECK_APP_ID=<check-app-id>        # numeric App ID of memsync-check
 CHECK_KEY_FILE=<check-key-file>    # absolute path of this host's memsync-check key, mode 0600
 KEEP_OUT_OWNERS=""                 # optional, empty for none: space-separated GitHub owners to keep out
 KEEP_OUT_TERMS=""                  # optional, empty for none: space-separated terms to keep out
-PROJECTS=""                        # optional, empty for all: space-separated checkout names to give a project repo
+PROJECTS=""                        # optional, empty for none new (what this host already syncs stays): space-separated checkout names to give a project repo
 SKIP_PROJECTS=""                   # optional, empty for none: space-separated checkout names to leave out
 ```
 
@@ -269,11 +269,12 @@ are. With neither flag the script prints the calm note
 not a warning. (`--deny-owner` and `--deny-term` are the old names and still
 work.)
 
-**Many checkouts.** A host with dozens of own checkouts gets one project repo
-each, which is slow one at a time. Choose which: `--project <name>` (repeatable)
-keeps only the named checkouts, `--skip-project <name>` leaves some out (with
-both, the named ones less the skipped ones; a name is the repo name shown in the
-plan, and an unknown one is an error that lists the known ones). `--jobs <N>` (1 to 8, default 4) runs the
+**Many checkouts.** Each chosen own checkout gets one project repo, and a
+checkout is not chosen just for being found. `--project <name>` (repeatable)
+adds the named ones to what this host already syncs, `--all-projects` takes
+every own checkout, and `--skip-project <name>` leaves some out (it wins over
+both and over an existing route; a name is the repo name shown in the plan, and
+an unknown one is an error that lists the known ones). `--jobs <N>` (1 to 8, default 4) runs the
 per-repo steps (create, deploy key, test, init) N at a time; the output stays in
 plan order and a failed repo is reported after the others finish, with exit 1.
 See [bootstrap.md](bootstrap.md).
