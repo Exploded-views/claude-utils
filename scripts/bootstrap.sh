@@ -1963,7 +1963,7 @@ token_hint() {
 # asking again soon makes worse. No pattern may match a repo's name, which the text can hold.
 passing_error() {
   if printf '%s' "$1" | grep -qiE 'HTTP 4[0-9][0-9]|rate limit'; then return 1; fi
-  printf '%s' "$1" | grep -qiE 'something went wrong while executing|(HTTP|status code:) 50[0234]| timeout|client\.timeout exceeded|deadline exceeded|timed out|connection (reset|refused)|unexpected EOF|error connecting to'
+  printf '%s' "$1" | grep -qiE 'something went wrong while executing|(HTTP|status code:) 50[0234]| timeout|\.timeout exceeded|deadline exceeded|timed out|connection (reset|refused)|unexpected EOF|error connecting to'
 }
 
 # The seconds to wait after a passing error, one try for each number.
