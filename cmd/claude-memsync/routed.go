@@ -666,6 +666,26 @@ func startCheck(cfg config.Config) error {
 	return guardCheck(cfg, log.Printf)
 }
 
+// heldReason is the reason a failed private-only check leaves in the record.
+func heldReason(err error) string {
+	line := strings.SplitN(err.Error(), "\n", 2)[0]
+	if errors.Is(err, errHeldEarlier) {
+		return heldMarker + line
+	}
+	return heldMarker + "check failed, nothing syncs until it passes: " + line
+}
+
+// writeHeld writes the record of a hold that began at since. It is replaced by
+// rename, so status never reads a half-written record.
+func writeHeld(syncDir, since, reason string) {
+	failed := loopFailedPath(syncDir)
+	_ = os.MkdirAll(filepath.Dir(failed), 0700)
+	tmp := failed + ".tmp"
+	if os.WriteFile(tmp, []byte(since+" "+reason+"\n"), 0600) == nil {
+		_ = os.Rename(tmp, failed)
+	}
+}
+
 // awaitPrivate holds a repo whose check failed with first, re-running the
 // check until it passes (true) or ctx ends (false).
 func awaitPrivate(ctx context.Context, name string, cfg config.Config, first error) bool {
@@ -679,17 +699,9 @@ func awaitPrivate(ctx context.Context, name string, cfg config.Config, first err
 	// leaves it byte-identical and the sessions that heard it are not told again.
 	since := time.Now().UTC().Format(time.RFC3339)
 	for err := first; err != nil; err = guardRelease(cfg, log.Printf) {
-		msg := heldMarker + "check failed, nothing syncs until it passes: " + strings.SplitN(err.Error(), "\n", 2)[0]
-		if errors.Is(err, errHeldEarlier) {
-			msg = heldMarker + strings.SplitN(err.Error(), "\n", 2)[0]
-		}
+		msg := heldReason(err)
 		log.Printf("%s%s; retrying in %s", prefix, msg, backoff)
-		_ = os.MkdirAll(filepath.Dir(failed), 0700)
-		// Replaced by rename, so status never reads a half-written record.
-		tmp := failed + ".tmp"
-		if os.WriteFile(tmp, []byte(since+" "+msg+"\n"), 0600) == nil {
-			_ = os.Rename(tmp, failed)
-		}
+		writeHeld(cfg.SyncDir, since, msg)
 		if !guardWait(ctx, backoff) || ctx.Err() != nil {
 			return false
 		}

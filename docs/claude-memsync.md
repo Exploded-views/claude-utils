@@ -150,7 +150,8 @@ and SSH keys. None require root.
 `claude-memsync sync --once` pulls and pushes every repo of this host one time,
 in the foreground, and exits. It is for a host without the service, or for a
 timer. `--repo <name>` or `--config <path>` picks one repo, `--routes <path>`
-names the routes file and `--ignore-foreign-writers` is as for `run`.
+names the routes file, `--timeout <duration>` limits the run and
+`--ignore-foreign-writers` is as for `run`, and also ends a pause (below).
 
 It prints one line per repo on stdout, `<name>: synced` or
 `<name>: failed: <reason>` (the name is `memory` without a routes file); the
@@ -160,11 +161,35 @@ failure here. Notes the [scrub](#secret-scrub-and-denylist) holds back are not.
 
 It runs the checks of a service start and takes the same lock. A repo the
 service (or another sync) holds fails at once: the service syncs it by itself,
-and is neither stopped nor started. A repo that fails the private-only check is
-not retried. A repo paused because of a [foreign writer](#foreignwriters) stays
-paused when the writer stops, as with the service: clean up the copies it left,
-then run the command one time with `--ignore-foreign-writers`. The first Ctrl-C (or SIGTERM) lets the repo being synced finish and
-skips the rest; a second one stops at once.
+and is neither stopped nor started. A service started while a run is going
+fails on the lock and must be started again. A repo that fails the private-only
+check is not retried, and is held as the service holds it. A repo paused because
+of a [foreign writer](#foreignwriters) stays paused when the writer stops, as
+with the service: clean up the copies it left, check that the writer is off,
+then add `--ignore-foreign-writers` to the command one time.
+
+The whole run may take 10 minutes, or what `--timeout` says (`0` for no
+limit). When the time is over, git is killed, and the repo being synced and the
+ones after it fail. The first Ctrl-C (or SIGTERM) lets the repo being synced
+finish, for 60 seconds at most, and skips the rest; a second one stops at once.
+Nobody can type a password during a run: a remote that needs one fails, at the
+latest when the time is over. If git is killed while it writes, it can leave
+`.git/index.lock` in the sync folder, and every later run fails and names that
+file: delete it once no git runs there. If git runs out of time while the
+folders are routed, the run's repos fail, so that no pull overtakes a folder
+that was skipped.
+
+Links in a memory folder are never synced.
+
+**Deleted lines.** Nothing watches the files between two runs, so a run that
+finished cleanly stores a hash of each note in the manifest. The next run then
+knows that only this host changed a note, and copies it without a merge. There
+are no hashes after a run that failed (a remote that could not be reached does
+not count), after a run of an earlier version or of the service, on a read-only
+host, or in a repo where the [scrub](#secret-scrub-and-denylist) holds a note
+back. The run after that merges as a service start does: a line removed from
+`MEMORY.md` can come back one time, and a changed note keeps the other text as
+a `.from-remote-*` file.
 
 | Exit | Meaning |
 |---|---|
@@ -179,8 +204,10 @@ A timer, here as a crontab line every half hour:
 */30 * * * * claude-memsync sync --once >>"$HOME/memsync.log" 2>&1
 ```
 
-cron has a short `PATH` and no agent: give the program's full path if it is not
-found, and make sure git can reach the remote without a prompt.
+cron has a short `PATH`, no agent and none of your environment variables: give
+the program's full path if it is not found, make sure git can reach the remote
+without a prompt, and give the private-only check a token source that does not
+come from your shell. The log file grows without limit and can hold note names.
 
 ## Unclean stop records
 

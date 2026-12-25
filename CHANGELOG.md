@@ -8,7 +8,7 @@ fork are upstream's own releases.
 
 ## Unreleased
 
-- **`claude-memsync sync --once` syncs one time without the service**: for a host without it, or for a timer. It pulls and pushes every repo of the host (or one, with `--repo` or `--config`) after the checks of a service start, prints one line per repo and exits 0 only when each is level with its remote; what the service would log and retry is a failure. A repo the service holds is left to it. *Upstream candidate.*
+- **`claude-memsync sync --once` syncs one time without the service**: for a host without it, or for a timer. It pulls and pushes every repo of the host (or one, with `--repo` or `--config`) after the checks of a service start, prints one line per repo and exits 0 only when each is level with its remote; what the service would log and retry is a failure. A repo the service holds is left to it. A run is limited to 10 minutes (`--timeout`), and stores in the manifest a hash of each note, so that the next run does not bring back a line you removed. *Upstream candidate.*
 
 ## v0.5.0-ev.3 (2026-12-24)
 

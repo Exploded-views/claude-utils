@@ -224,6 +224,14 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 			case cExists && mExists && bytes.Equal(cBytes, mBytes):
 				// already matched — nothing to do
 
+			case cExists && mExists && manifest.onlyHereChanged(rel, mBytes):
+				// Only this host changed the note since a run left both copies
+				// alike: nothing to merge, and nothing to keep beside it.
+				if err := writeAtomic(mp, cBytes); err != nil {
+					return rep, fmt.Errorf("write mirror %s: %w", mp, err)
+				}
+				rep.CopiedToMirror = append(rep.CopiedToMirror, rel)
+
 			case cExists && mExists && !bytes.Equal(cBytes, mBytes):
 				merged, conflict := "", true
 				if name == "MEMORY.md" {

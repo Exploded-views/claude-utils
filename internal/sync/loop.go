@@ -213,6 +213,7 @@ func (l *Loop) firstCycle(repo *gitwt.Repo, roots Roots) error {
 		l.miss(fmt.Errorf("load manifest: %w", err))
 		manifest = NewManifest()
 	}
+	l.spendHashes(manifest)
 	// What a crash left behind is undone before Reconcile compares the trees: a
 	// stopped rebase or merge holds conflict markers, and the parked mirror
 	// copies of an unfinished park differ from the Claude ones.
@@ -397,6 +398,7 @@ func (l *Loop) pullTick(repo *gitwt.Repo, roots Roots) {
 		l.logln("load manifest:", newPathGuard(l.Cfg).Err(err))
 		m = NewManifest()
 	}
+	m.hashes = nil // only Once uses them
 	if !l.held() && l.startCycle(repo, roots) {
 		if err := l.reconcile(roots, m); err != nil {
 			l.logln("reconcile:", newPathGuard(l.Cfg).Err(err))
@@ -744,7 +746,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		return err
 	}
 	if err := repo.Push(l.Branch); err != nil {
-		return fmt.Errorf("push: %w", err)
+		return l.pushFailed(repo, fmt.Errorf("push: %w", err))
 	}
 	return nil
 }
@@ -840,6 +842,7 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 		if kept > 0 {
 			// The count only: a path may match the denylist.
 			log.Printf("propagate: %d note(s) changed here since the last sync left as they are; incoming versions, where there are any, kept as .from-remote-*", kept)
+			roots.note(fmt.Errorf("%d note(s) changed here during the pull are not shared yet", kept))
 		}
 		if pending > 0 {
 			log.Printf("propagate: %d file(s) hold ciphertext this host cannot read; left pending", pending)
@@ -957,6 +960,9 @@ func (l *Loop) refreshManifest(roots Roots) {
 		l.logln("build manifest:", newPathGuard(l.Cfg).Err(err))
 		l.miss(fmt.Errorf("build manifest: %w", err))
 		return
+	}
+	if l.collect {
+		l.keepVanished(m, roots)
 	}
 	if err := m.Save(l.Cfg.SyncDir); err != nil {
 		l.logln("save manifest:", newPathGuard(l.Cfg).Err(err))

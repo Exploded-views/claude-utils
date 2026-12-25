@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/MarimerLLC/claude-utils/internal/config"
 	"github.com/MarimerLLC/claude-utils/internal/foreign"
@@ -22,10 +23,18 @@ import (
 // singleRepoName labels the repo of a host without a routes file.
 const singleRepoName = "memory"
 
+// defaultSyncTimeout is the longest a whole run takes unless --timeout says
+// otherwise.
+const defaultSyncTimeout = 10 * time.Minute
+
+// syncGrace is how long the repo being synced may still take after a first
+// signal; a variable so a test can shorten it.
+var syncGrace = 60 * time.Second
+
 var (
 	errSyncLocked  = errors.New("the claude-memsync service or another sync has this repo and syncs it by itself")
 	errSyncForeign = errors.New("a foreign writer is active: nothing is mirrored, committed or pushed for this repo until it is cleaned up")
-	errSyncPaused  = errors.New("paused since a foreign writer was seen: clean up the copies it left, then run `claude-memsync sync --once --ignore-foreign-writers` one time")
+	errSyncPaused  = errors.New("paused since a foreign writer was seen: clean up the copies it left, check that the writer is off, then add --ignore-foreign-writers to this command one time")
 )
 
 // syncPlan is what `sync --once` acts on.
@@ -45,11 +54,14 @@ func runSync(args []string) int {
 	repo := flags.String("repo", "", "sync only this repo of routes.json (default: every repo this host has)")
 	cfgPath := flags.String("config", "", "path to config.json of the one repo to sync")
 	routes := flags.String("routes", "", "path to routes.json (default: $"+routesEnv+", then ~/.config/claude-memsync/routes.json if it exists)")
+	timeout := flags.Duration("timeout", defaultSyncTimeout, "longest the whole run may take, such as 90s or 30m (0: no limit)")
 	var opts guardOpts
-	flags.BoolVar(&opts.IgnoreForeign, "ignore-foreign-writers", false, "sync although a foreignWriters entry is active or cannot be checked (logged)")
+	flags.BoolVar(&opts.IgnoreForeign, "ignore-foreign-writers", false, "sync although a foreignWriters entry is active or cannot be checked, and end a pause (logged); with a routes file, or for a paused repo, an active writer still holds it")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
+	repoGiven := false
+	flags.Visit(func(f *flag.Flag) { repoGiven = repoGiven || f.Name == "repo" })
 	switch {
 	case flags.NArg() > 0:
 		fmt.Fprintf(os.Stderr, "sync: unexpected argument %q\n", flags.Arg(0))
@@ -57,8 +69,15 @@ func runSync(args []string) int {
 	case !*once:
 		fmt.Fprintln(os.Stderr, "sync: give --once; `claude-memsync run` or the installed service is what syncs all the time")
 		return 2
+	case repoGiven && *repo == "":
+		// An unset variable in a script must not mean every repo.
+		fmt.Fprintln(os.Stderr, "sync: --repo is empty; name a repo or leave the flag out")
+		return 2
 	case *repo != "" && *cfgPath != "":
 		fmt.Fprintln(os.Stderr, "sync: --repo and --config both name a repo; give one")
+		return 2
+	case *timeout < 0:
+		fmt.Fprintln(os.Stderr, "sync: --timeout must not be negative")
 		return 2
 	}
 	plan, code, err := planSync(repoSel{Repo: *repo, Config: *cfgPath, Routes: *routes})
@@ -66,7 +85,7 @@ func runSync(args []string) int {
 		fmt.Fprintln(os.Stderr, "sync:", err)
 		return code
 	}
-	return plan.run(opts)
+	return plan.run(opts, *timeout)
 }
 
 // planSync picks the repos. On an error code is the exit status: 2 for a repo
@@ -121,10 +140,16 @@ func planSync(sel repoSel) (p *syncPlan, code int, err error) {
 
 // run takes the locks, does what a service start does for the repos it got, and
 // syncs them one after the other. It prints one line per repo on stdout.
-func (p *syncPlan) run(opts guardOpts) int {
+func (p *syncPlan) run(opts guardOpts, limit time.Duration) int {
 	secretcmd.SetDaemon(true) // a timer has nobody to answer a key command
 	defer secretcmd.SetDaemon(false)
-	interrupted, stop := watchSyncSignals()
+	// Every git child leads a group of its own: the terminal's Ctrl-C does not
+	// reach it, and KillAll takes its own children (hooks, helpers) with it.
+	// Such a group cannot read the terminal, so git must not ask there.
+	gen := proc.GroupGen()
+	defer proc.ReleaseGen(gen)
+	defer noTerminalPrompt()()
+	halt, stop := watchSyncStop(limit)
 	defer stop()
 
 	// The locks come first, so nothing is written or cleared while a service
@@ -147,13 +172,16 @@ func (p *syncPlan) run(opts guardOpts) int {
 	var guard *routedSet
 	var loops map[string]*syncpkg.Loop
 	if len(held) > 0 {
-		guard, loops = p.start(opts, held, failed)
+		guard, loops = p.start(opts, halt, held, failed)
 	}
 
 	code := 0
 	for _, name := range p.names {
 		err := failed[name]
-		if err == nil && interrupted() {
+		if cut := halt.cut(); cut != nil {
+			err = cut
+		}
+		if err == nil && halt.signalled() {
 			err = errInterrupted
 		}
 		if err == nil && guard != nil {
@@ -163,7 +191,17 @@ func (p *syncPlan) run(opts guardOpts) int {
 			}
 		}
 		if err == nil {
+			err = p.lateRouting()
+		}
+		if err == nil {
 			err = loops[name].Once(context.Background())
+			// Why it was cut short, or what it could not have known before.
+			if late := p.lateRouting(); late != nil {
+				err = late
+			}
+			if cut := halt.cut(); cut != nil {
+				err = cut
+			}
 		}
 		if err == nil {
 			fmt.Fprintf(os.Stdout, "%s: synced\n", name)
@@ -174,6 +212,34 @@ func (p *syncPlan) run(opts guardOpts) int {
 		fmt.Fprintf(os.Stdout, "%s: failed: %s\n", name, strings.SplitN(err.Error(), "\n", 2)[0])
 	}
 	return code
+}
+
+// lateRouting fails the run's repos once git ran out of time in routing. A pull
+// would move the mirror of the skipped folder on, and the next run would take
+// the old Claude copy for the newer one.
+func (p *syncPlan) lateRouting() error {
+	if p.set == nil {
+		return nil
+	}
+	if n := p.set.Router.Timeouts(); n > 0 {
+		return fmt.Errorf("routing: git ran out of time for %d folder(s); not synced, so that no pull overtakes a skipped folder", n)
+	}
+	return nil
+}
+
+// noTerminalPrompt sets GIT_TERMINAL_PROMPT=0 for the run's children and
+// returns the function that puts the old value back.
+func noTerminalPrompt() (restore func()) {
+	const key = "GIT_TERMINAL_PROMPT"
+	old, had := os.LookupEnv(key)
+	_ = os.Setenv(key, "0")
+	return func() {
+		if had {
+			_ = os.Setenv(key, old)
+			return
+		}
+		_ = os.Unsetenv(key)
+	}
 }
 
 // writers is the foreign writers that bear on a repo.
@@ -187,20 +253,28 @@ func (p *syncPlan) writers(name string) []foreign.Writer {
 // start is the checks of a service start, for the repos whose lock is held and
 // no others. A repo that may not sync goes into failed; every other one gets a
 // loop. guard, for a routed host, is the set of the held repos.
-func (p *syncPlan) start(opts guardOpts, held map[string]config.Config, failed map[string]error) (guard *routedSet, loops map[string]*syncpkg.Loop) {
+func (p *syncPlan) start(opts guardOpts, halt *syncStop, held map[string]config.Config, failed map[string]error) (guard *routedSet, loops map[string]*syncpkg.Loop) {
 	loops = map[string]*syncpkg.Loop{}
 	// A pause outlasts the writer, and a run of a timer is not the cleanup that
-	// ends it: only the flag, a person's word, or a service restart is.
-	if !opts.IgnoreForeign {
-		for name, cfg := range held {
-			if fileExists(foreignHeldPath(cfg.SyncDir)) {
-				failed[name] = errSyncPaused
-				delete(held, name)
-			}
+	// ends it: the flag, a person's word, does, and on a routed host a service
+	// restart. A single repo has no hold to fall back on, so there the flag is
+	// refused while the writer is still found.
+	for name, cfg := range held {
+		if !fileExists(foreignHeldPath(cfg.SyncDir)) {
+			continue
 		}
-		if len(held) == 0 {
-			return nil, loops
+		switch {
+		case !opts.IgnoreForeign:
+			failed[name] = errSyncPaused
+		case p.set == nil && len(foreign.Check(p.writers(name), foreignEnv())) > 0:
+			failed[name] = errSyncForeign
+		default:
+			continue
 		}
+		delete(held, name)
+	}
+	if len(held) == 0 {
+		return nil, loops
 	}
 	if p.set != nil {
 		p.set.Router.Writable()
@@ -231,10 +305,14 @@ func (p *syncPlan) start(opts guardOpts, held map[string]config.Config, failed m
 			failed[name] = fmt.Errorf("refresh encryption settings: %w", err)
 			continue
 		}
-		// No retry and no hold record: nothing here stays to re-check it, and
-		// the next run checks again.
+		// Nothing here stays to retry, but the hold is recorded as the service
+		// records it: switching privateOnly off must not lift it. A check that
+		// the run itself cut short says nothing about the repo.
 		if err := startCheck(cfg); err != nil {
 			failed[name] = fmt.Errorf("private-only check: %w", err)
+			if halt.cut() == nil {
+				keepHold(cfg.SyncDir, err)
+			}
 			continue
 		}
 		clearHeld(cfg.SyncDir)
@@ -280,33 +358,80 @@ func (p *syncPlan) start(opts guardOpts, held map[string]config.Config, failed m
 	return guard, loops
 }
 
-// watchSyncSignals takes over SIGINT and SIGTERM: the first lets the repo being
-// synced finish, the second kills git and exits.
-func watchSyncSignals() (interrupted func() bool, stop func()) {
+// keepHold records a failed private-only check. A repo already held keeps its
+// record, and with it the time the hold began.
+func keepHold(syncDir string, err error) {
+	if b, rerr := os.ReadFile(loopFailedPath(syncDir)); rerr == nil && isHeldRecord(b) {
+		return
+	}
+	writeHeld(syncDir, time.Now().UTC().Format(time.RFC3339), heldReason(err))
+}
+
+// syncStop ends a run early: after a signal, or when its time is over.
+type syncStop struct {
+	seen atomic.Bool
+	why  atomic.Pointer[error] // why git was killed, set before it is
+}
+
+// signalled reports a first signal: no further repo is started.
+func (s *syncStop) signalled() bool { return s.seen.Load() }
+
+// cut is why git was killed, or nil while the run may go on.
+func (s *syncStop) cut() error {
+	if why := s.why.Load(); why != nil {
+		return *why
+	}
+	return nil
+}
+
+// watchSyncStop takes over SIGINT and SIGTERM and runs the clocks. The first
+// signal lets the repo being synced finish, for syncGrace at most; the second
+// kills git and exits. After limit (0: none) git is killed too.
+func watchSyncStop(limit time.Duration) (s *syncStop, stop func()) {
 	sigs, stopSigs := notifySignals()
 	syncOwnsSignals.Store(true)
-	var seen atomic.Bool
+	s = &syncStop{}
+	grace := syncGrace
+	var over <-chan time.Time
+	var timer *time.Timer
+	if limit > 0 {
+		timer = time.NewTimer(limit)
+		over = timer.C
+	}
 	done, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
+		var late <-chan time.Time
+		kill := func(why error) {
+			s.why.CompareAndSwap(nil, &why)
+			proc.KillAll()
+		}
 		for {
 			select {
 			case <-sigs:
-				if !seen.Swap(true) {
-					log.Println("sync: interrupted: finishing this repo (press again to stop now)")
+				if !s.seen.Swap(true) {
+					log.Printf("sync: interrupted: finishing this repo, %s at most (press again to stop now)", grace)
+					late = time.After(grace)
 					continue
 				}
-				proc.KillAll() // git leads its own group: Ctrl-C does not reach it
+				proc.KillAll()
 				exitFn(130)
 				return
+			case <-late:
+				kill(errInterrupted)
+			case <-over:
+				kill(fmt.Errorf("the run is over its time limit of %s (--timeout)", limit))
 			case <-done:
 				return
 			}
 		}
 	}()
-	return seen.Load, func() {
+	return s, func() {
 		close(done)
 		<-finished
+		if timer != nil {
+			timer.Stop()
+		}
 		syncOwnsSignals.Store(false)
 		stopSigs()
 	}

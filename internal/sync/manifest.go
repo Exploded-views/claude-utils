@@ -1,6 +1,8 @@
 package sync
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -23,11 +25,30 @@ import (
 // workstations.
 type Manifest struct {
 	files map[string]struct{}
+	// hashes is, for a note, the SHA-256 of the text both copies held at the
+	// end of a `sync --once`. Only the next such run uses it (see spendHashes).
+	hashes map[string]string
 }
 
 type manifestJSON struct {
 	Version int      `json:"version"`
 	Files   []string `json:"files"`
+
+	// SHA256 is beside the list, under the same version, so that an older
+	// build still reads the file.
+	SHA256 map[string]string `json:"sha256,omitempty"`
+}
+
+// textSum is the hash the manifest holds of a note's text.
+func textSum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// onlyHereChanged reports that the mirror copy of rel is still the text that
+// both copies held when the hash was taken.
+func (m *Manifest) onlyHereChanged(rel string, mirror []byte) bool {
+	return m.hashes[rel] == textSum(mirror)
 }
 
 const (
@@ -65,6 +86,7 @@ func LoadManifest(syncDir string) (*Manifest, error) {
 	for _, p := range raw.Files {
 		m.files[p] = struct{}{}
 	}
+	m.hashes = raw.SHA256
 	return m, nil
 }
 
@@ -76,7 +98,7 @@ func (m *Manifest) Save(syncDir string) error {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	b, err := json.MarshalIndent(manifestJSON{Version: manifestVersion, Files: paths}, "", "  ")
+	b, err := json.MarshalIndent(manifestJSON{Version: manifestVersion, Files: paths, SHA256: m.hashes}, "", "  ")
 	if err != nil {
 		return err
 	}

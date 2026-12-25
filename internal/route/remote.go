@@ -444,10 +444,21 @@ func (c *walkCache) candidatesLarge(folder string) ([]string, bool) {
 // them read the one config of the containing repository. ok is false when dir
 // is not in a work tree or git could not answer; url "" means no origin.
 func remoteURL(dir string) (url string, ok bool) {
-	git := func(args ...string) (string, error) { return gitOut(dir, args...) }
+	url, ok, _ = remoteURLTimed(dir)
+	return url, ok
+}
+
+// remoteURLTimed is remoteURL that also says whether git ran out of time, which
+// the two other results cannot tell from "no remote" or "not a checkout".
+func remoteURLTimed(dir string) (url string, ok, late bool) {
+	git := func(args ...string) (string, error) {
+		out, err := gitOut(dir, args...)
+		late = late || errors.Is(err, errGitTimeout)
+		return out, err
+	}
 	k := directInside(dir)
 	if k == directNo && gone(dir) {
-		return "", false // git -C cannot enter it either: no process needed
+		return "", false, late // git -C cannot enter it either: no process needed
 	}
 	switch k {
 	case directYes:
@@ -457,23 +468,23 @@ func remoteURL(dir string) (url string, ok bool) {
 		// been walked along the wrong path (a symlinked ancestor), so only git
 		// may say a directory is not a checkout.
 		if in, err := git("rev-parse", "--is-inside-work-tree"); err != nil || in != "true" {
-			return "", false
+			return "", false, late
 		}
 		// The shared config holds the remote; this also proves a worktree's
 		// common dir resolves.
 		if _, err := git("rev-parse", "--git-common-dir"); err != nil {
-			return "", false
+			return "", false, late
 		}
 	}
 	u, err := git("remote", "get-url", "origin")
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return "", true // no such remote
+			return "", true, late // no such remote
 		}
-		return "", false
+		return "", false, late
 	}
-	return u, true
+	return u, true, late
 }
 
 // gone reports that dir does not exist (git -C cannot enter it).

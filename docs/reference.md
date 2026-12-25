@@ -240,13 +240,15 @@ Usage of sync:
   -config string
     	path to config.json of the one repo to sync
   -ignore-foreign-writers
-    	sync although a foreignWriters entry is active or cannot be checked (logged)
+    	sync although a foreignWriters entry is active or cannot be checked, and end a pause (logged); with a routes file, or for a paused repo, an active writer still holds it
   -once
     	pull and push one time, then exit (required)
   -repo string
     	sync only this repo of routes.json (default: every repo this host has)
   -routes string
     	path to routes.json (default: $CLAUDE_MEMSYNC_ROUTES, then ~/.config/claude-memsync/routes.json if it exists)
+  -timeout duration
+    	longest the whole run may take, such as 90s or 30m (0: no limit) (default 10m0s)
 ```
 
 ## `claude-memsync distill -h`

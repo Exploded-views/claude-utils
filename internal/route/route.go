@@ -400,7 +400,14 @@ type Router struct {
 	logged   map[string]bool
 	owners   map[string]string
 	loaded   bool
+
+	timeouts  atomic.Int64 // see Timeouts
+	rootsLate sync.Map     // folders whose root commits git did not give in time
 }
+
+// Timeouts counts the decisions that ended because git ran out of time: such a
+// folder is denied although no rule denies it.
+func (r *Router) Timeouts() int { return int(r.timeouts.Load()) }
 
 // New returns a Router. have reports whether this host has the named repo.
 func New(f File, have func(repo string) bool) *Router {
@@ -472,7 +479,11 @@ func (r *Router) defaultResolve(folder string) (string, resolution) {
 	case 0:
 		return "", resolutionNone
 	case 1:
-		if u, ok := remoteURL(c[0]); ok && u != "" {
+		u, ok, late := remoteURLTimed(c[0])
+		if late {
+			r.timeouts.Add(1)
+		}
+		if ok && u != "" {
 			if k, ok := NormalizeRemote(rewriteSSHHost(u, r.SSHHost)); ok {
 				return k, resolutionOK
 			}
@@ -526,6 +537,10 @@ func (r *Router) compute(folder string) Decision {
 			continue
 		}
 		d = r.identityLocked(folder, d, key, keyOK, roots, rootsOK)
+		// Without its root commits a renamed folder stays denied.
+		if _, late := r.rootsLate.LoadAndDelete(folder); late && d.Repo == "" {
+			r.timeouts.Add(1)
+		}
 		r.cache[folder] = d
 		r.noteLargeLocked(folder, d, live)
 		r.noteLocked(folder, d)
