@@ -131,6 +131,11 @@ EOF
 cat >"$STUBS/claude" <<'EOF'
 #!/bin/sh
 echo "claude $*" >>"$STUB_DIR/claude.log"
+# STUB_PLUGINS=<text>: what `claude plugin list` prints; STUB_PLUGIN_LIST_FAIL=1: it has no such command
+if [ "$1 $2" = "plugin list" ]; then
+  [ "${STUB_PLUGIN_LIST_FAIL:-0}" = 0 ] || { echo "error: unknown command 'list'" >&2; exit 1; }
+  printf '%s\n' "${STUB_PLUGINS:-No plugins installed.}"
+fi
 # record whether the org token leaked into this process env (count only, never the value)
 echo "$(basename "$0"):$(env | grep -v '^STUB_' | grep -cF -- "$STUB_ORG_TOKEN")" >>"$STUB_DIR/env.log"
 EOF
@@ -635,7 +640,7 @@ else
   check "prebuilt: both binaries installed in the sha dir, executable" bash -c "[ -x '$LIBD/claude-memsync' ] && [ -x '$LIBD/claude-memmerge' ] && cmp -s '$PB/wrap/claude-memmerge' '$LIBD/claude-memmerge'"
   check "prebuilt: ~/.local/bin links point into that dir" bash -c "[ \"\$(readlink '$H/.local/bin/claude-memsync')\" = '$LIBD/claude-memsync' ] && [ \"\$(readlink '$H/.local/bin/claude-memmerge')\" = '$LIBD/claude-memmerge' ]"
   check "prebuilt: no clone, no go build" bash -c "[ ! -e '$H/.local/src' ] && [ ! -e '$STUB_DIR/go.log' ]"
-  check "prebuilt: no clone means no plugin step, and the next-step note says so" bash -c "! grep -qs 'plugin' '$STUB_DIR/claude.log' && printf '%s\n' \"\$1\" | grep -q 'plugin step skipped'" _ "$OUT"
+  check "prebuilt: no clone means no plugin step, and the next-step note says so" bash -c "! grep -qsE 'plugin (marketplace|install)' '$STUB_DIR/claude.log' && printf '%s\n' \"\$1\" | grep -q 'plugin step skipped'" _ "$OUT"
   # --- the lib tree under umask 002 (Ubuntu, Fedora) and tampering ---------
   m_()  { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
   ino_() { stat -c %i "$1" 2>/dev/null || stat -f %i "$1"; }
@@ -988,6 +993,42 @@ rundoc crewkit\ real
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 check "crewkit prompt: real run succeeds and installs the extracted binaries into the version dir" bash -c "[ $RC -eq 0 ] && [ -x '$H/.local/bin/claude-memsync' ] && readlink '$H/.local/bin/claude-memsync' | grep -q '/lib/claude-memsync/v' && [ ! -e '$H/.local/src/claude-utils-$SHA' ]"
 check "crewkit prompt: no go build, token file deleted" bash -c "[ ! -e '$STUB_DIR/go.log' ] && [ ! -e '$TF' ]"
+
+# ============================ the plugin step ==================================
+echo "--- the plugin step: --no-plugin, and a copy from another marketplace"
+plugcalls() { grep -cE 'plugin (marketplace|install)' "$STUB_DIR/claude.log" 2>/dev/null || true; }
+planpart() { printf '%s\n' "$OUT" | sed -n '/^== Plan$/,/^== b/p'; }
+sumpart() { printf '%s\n' "$OUT" | sed -n '/^== j. Summary/,$p'; }
+PMARK=.local/state/claude-memsync-bootstrap/testhost.plugin
+newhome np1
+runboot --host testhost --role homelab --yes --no-plugin
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "--no-plugin: the run completes and never calls claude" bash -c "[ $RC -eq 0 ] && [ ! -s '$STUB_DIR/claude.log' ]"
+check "--no-plugin: plan and summary say that the step was left out" bash -c "grep -qF 'plugin: left out (--no-plugin)' <<<\"\$1\" && grep -qF 'plugin: left out (--no-plugin)' <<<\"\$2\"" _ "$(planpart)" "$(sumpart)"
+check "--no-plugin: no next step speaks of the plugin, and the step is not marked as done" bash -c "! grep -qE 'reload-plugins|plugin install' <<<\"\$1\" && [ ! -e '$H/$PMARK' ]" _ "$(sumpart)"
+runboot --host testhost --role homelab --yes
+check "a later run without the flag installs it" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && [ -e '$H/$PMARK' ]"
+: >"$STUB_DIR/claude.log"
+runboot --host testhost --role homelab --yes --no-plugin
+check "--no-plugin after an install says that the installed copy stays, and calls nothing" bash -c "[ $RC -eq 0 ] && [ ! -s '$STUB_DIR/claude.log' ] && [ -e '$H/$PMARK' ] && grep -q 'an earlier run installed it; it stays' <<<\"\$1\"" _ "$OUT"
+newhome np2
+runboot --host testhost --role homelab --dry-run --no-plugin
+check "--no-plugin in a dry run: plan and summary say so, no plugin command is shown" bash -c "[ $RC -eq 0 ] && [ \$(grep -cF 'plugin: left out (--no-plugin)' <<<\"\$1\") -eq 2 ] && ! grep -q 'claude plugin' <<<\"\$1\"" _ "$OUT"
+newhome np3
+STUB_PLUGINS="$(printf 'Installed plugins:\n\n  > memory-notices@other-market\n    Version: 1.0.0\n    Scope: user\n    Status: enabled')" runboot --host testhost --role homelab --yes
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a memory-notices from another marketplace: nothing is installed, the step is not marked as done" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && [ ! -e '$H/$PMARK' ]"
+check "... and the summary names the copy that is there" bash -c "grep -qF 'plugin: left out, memory-notices@other-market is installed already' <<<\"\$1\"" _ "$(sumpart)"
+newhome np4
+STUB_PLUGINS="$(printf '  > memory-notices@claude-utils\n  > my-memory-notices@other-market\n  > memory-notices-extra@other-market')" runboot --host testhost --role homelab --yes
+check "our own copy and plugins with a longer name don't count as another copy" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -qF 'plugin: memory-notices@claude-utils' <<<\"\$1\"" _ "$(sumpart)"
+newhome np5
+STUB_PLUGIN_LIST_FAIL=1 runboot --host testhost --role homelab --yes
+check "claude can't list its plugins: a warning, and the install goes on as before" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -q 'WARNING: .*cannot tell whether another memory-notices' <<<\"\$1\"" _ "$OUT"
+newhome np6
+runboot --host testhost --role homelab --dry-run
+check "a dry run asks claude nothing and says that a real run looks first" bash -c "[ $RC -eq 0 ] && [ ! -s '$STUB_DIR/claude.log' ] && grep -q 'would look first whether another marketplace' <<<\"\$1\"" _ "$OUT"
+check "usage text and docs name --no-plugin" bash -c "grep -q -- '--no-plugin' <<<\"\$1\" && grep -q -- '\[--no-plugin\]' '$ROOT/docs/bootstrap.md'" _ "$HELPOUT"
 
 quick_exit
 
