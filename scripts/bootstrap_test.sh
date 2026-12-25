@@ -1010,7 +1010,8 @@ WRONG="GraphQL: Something went wrong while executing your query. This may be the
 creates() { grep -c 'repo create' "$STUB_DIR/gh.log" || true; }
 homelab() { runboot --host testhost --role homelab --yes; }
 newhome gp1
-STUB_CREATE_ERR="$WRONG" homelab
+# GitHub sends this error without a word of a timeout too.
+STUB_CREATE_ERR="GraphQL: Something went wrong while executing your query. Please include 0A1B:2C3D:4E5F when reporting this issue." homelab
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -20
 check "a create that fails once with a passing error is made again, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 2 ]"
 newhome gp2
