@@ -8,9 +8,9 @@
 //
 // Both shapes split cleanly on H2 (^##\s) headings. We parse a file into
 // blocks (a leading preamble plus zero or more sections), then merge by
-// section key. Within a section, if both bodies are pure markdown lists,
-// we union by the link target (or full line). Otherwise we shell out to
-// `git merge-file` for a standard 3-way text merge of the body.
+// section key. Within a section, lists are merged entry by entry, apart from
+// the text above them (see mergeBodies). What cannot be merged that way is
+// left to `git merge-file` for a standard 3-way text merge of the body.
 package merge
 
 import (
@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/MarimerLLC/claude-utils/internal/gitwt"
@@ -106,7 +107,18 @@ func bodyEqual(a, b string) bool {
 
 // Merge performs a 3-way semantic merge of MEMORY.md content.
 // Returns the merged content and whether unresolved conflicts remain.
+//
+// A side with nothing but blank lines has deleted nothing: the other side is
+// returned as it is, and two blank sides give an empty file.
 func Merge(base, ours, theirs string) (string, bool) {
+	switch oursBlank, theirsBlank := strings.TrimSpace(ours) == "", strings.TrimSpace(theirs) == ""; {
+	case oursBlank && theirsBlank:
+		return "", false
+	case oursBlank:
+		return theirs, false
+	case theirsBlank:
+		return ours, false
+	}
 	bb := Parse(base)
 	ob := Parse(ours)
 	tb := Parse(theirs)
@@ -200,6 +212,10 @@ func Merge(base, ours, theirs string) (string, bool) {
 		}
 		out.WriteString(result.Heading)
 		if body != "" {
+			// A heading from a file that ended on it has no line end of its own.
+			if result.Heading != "" && !strings.HasSuffix(result.Heading, "\n") {
+				out.WriteString("\n")
+			}
 			out.WriteString(body)
 			out.WriteString("\n")
 		}
@@ -407,14 +423,168 @@ func blocksByKey(blocks []Block) map[string]Block {
 	return m
 }
 
-// mergeBodies merges three textual bodies. If both bodies are pure markdown
-// lists, do a union merge by item key (link target or full line). Otherwise
-// fall back to `git merge-file`.
+// mergeBodies merges three textual bodies. A body is its head (everything
+// before the first list line, such as a "# Title") and its list (the rest).
+// When the lists can be merged entry by entry (see listsMergeable), the heads
+// are merged as text and the lists by mergeList, which also honours deletions.
+// Otherwise two pure lists are unioned, and anything else is left to
+// `git merge-file`.
 func mergeBodies(base, ours, theirs string) (string, bool) {
+	baseHead, baseList := splitList(base)
+	oursHead, oursList := splitList(ours)
+	theirsHead, theirsList := splitList(theirs)
+
+	headed := strings.TrimSpace(oursHead) != "" || strings.TrimSpace(theirsHead) != ""
+	noBase := strings.TrimSpace(base) == ""
+	if listsMergeable(headed, noBase, baseList, oursList, theirsList) {
+		head, conflict := mergeHead(baseHead, oursHead, theirsHead)
+		if conflict {
+			whole, _ := mergeDiff3(base, ours, theirs)
+			return whole, true
+		}
+		// The blank lines between head and list come from a side that has a
+		// list: the longer of the two, and of two equally long the one that
+		// sorts last, whichever side it is. With no head there are none.
+		gap := ""
+		if oursList != "" {
+			gap = trailingSpace(oursHead)
+		}
+		if theirsList != "" {
+			if g := trailingSpace(theirsHead); len(g) > len(gap) || len(g) == len(gap) && g > gap {
+				gap = g
+			}
+		}
+		switch {
+		case head == "":
+			gap = ""
+		case gap == "":
+			gap = "\n"
+		}
+		return head + gap + mergeList(baseList, oursList, theirsList, true, !noBase), false
+	}
 	if isListy(ours) && isListy(theirs) {
-		return mergeList(base, ours, theirs), false
+		return mergeList(base, ours, theirs, false, false), false
 	}
 	return mergeDiff3(base, ours, theirs)
+}
+
+func isItem(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ")
+}
+
+// splitList cuts a body in front of its first list line.
+func splitList(body string) (head, list string) {
+	at := 0
+	for _, l := range strings.SplitAfter(body, "\n") {
+		if isItem(l) {
+			break
+		}
+		at += len(l)
+	}
+	return body[:at], body[at:]
+}
+
+// listsMergeable reports whether the list parts of the three bodies can be
+// merged entry by entry. At least one side must have a list, and each part must
+// be empty or hold one entry per line, all indented alike: an entry over
+// several lines, a nested list or text after the list is never guessed at.
+//
+// mergeList takes two lines with one link for one entry. In a body with a head
+// it must not choose between two texts, so the body is merged as text instead
+// where a version has two such lines that differ, where ours and theirs each
+// have one that the other lacks and base did not have, or, with no base, where
+// the two have two between them. With nothing above the list, such lines count
+// as one entry only when ours and theirs both have a list.
+func listsMergeable(headed, noBase bool, base, ours, theirs string) bool {
+	if ours == "" && theirs == "" {
+		return false
+	}
+	indents := map[string]bool{}
+	for _, list := range []string{base, ours, theirs} {
+		if list != "" && !isListy(list) {
+			return false
+		}
+		for _, l := range strings.Split(list, "\n") {
+			if isItem(l) {
+				indents[l[:len(l)-len(strings.TrimLeft(l, " \t"))]] = true
+			}
+		}
+	}
+	if len(indents) > 1 {
+		return false
+	}
+	if !headed {
+		// The union of two lines with one link is the released rule for two
+		// lists only.
+		return ours != "" && theirs != "" || !twoLinesOneKey(ours+"\n"+theirs)
+	}
+	if noBase {
+		// Two texts for one entry, one on each side, can't be told apart here.
+		return !twoLinesOneKey(ours + "\n" + theirs)
+	}
+	// With two old lines for one key, neither says which of them a side edited.
+	return !twoLinesOneKey(base) && !twoLinesOneKey(ours) && !twoLinesOneKey(theirs) &&
+		!twoNewTexts(base, ours, theirs)
+}
+
+// twoNewTexts reports whether ours and theirs each wrote a line for one key
+// anew, and not the same line. It takes each side to have one line per key.
+func twoNewTexts(base, ours, theirs string) bool {
+	old := map[string]bool{}
+	for _, l := range strings.Split(base, "\n") {
+		old[strings.TrimSpace(l)] = true
+	}
+	written := map[string]string{} // by key, the lines ours has and base had not
+	for _, l := range strings.Split(ours, "\n") {
+		if t := strings.TrimSpace(l); !old[t] {
+			written[listKey(t)] = t
+		}
+	}
+	for _, l := range strings.Split(theirs, "\n") {
+		if t := strings.TrimSpace(l); !old[t] {
+			if other, ok := written[listKey(t)]; ok && other != t {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func twoLinesOneKey(list string) bool {
+	seen := map[string]string{}
+	for _, l := range strings.Split(list, "\n") {
+		t := strings.TrimSpace(l)
+		if t == "" {
+			continue
+		}
+		k := listKey(t)
+		if first, ok := seen[k]; ok && first != t {
+			return true
+		}
+		seen[k] = t
+	}
+	return false
+}
+
+func trailingSpace(s string) string {
+	return s[len(strings.TrimRight(s, " \t\r\n")):]
+}
+
+// mergeHead merges the heads of three bodies, without their trailing blank
+// lines, which the caller puts back.
+func mergeHead(base, ours, theirs string) (string, bool) {
+	b := strings.TrimRight(base, " \t\r\n")
+	o := strings.TrimRight(ours, " \t\r\n")
+	t := strings.TrimRight(theirs, " \t\r\n")
+	switch {
+	case o == t || t == b:
+		return o, false
+	case o == b:
+		return t, false
+	}
+	merged, conflict := mergeDiff3(b+"\n", o+"\n", t+"\n")
+	return strings.TrimRight(merged, " \t\r\n"), conflict
 }
 
 func isListy(body string) bool {
@@ -443,12 +613,26 @@ func listKey(line string) string {
 	return strings.TrimSpace(line)
 }
 
-// mergeList unions two list bodies, preserving the order from ours and
+// mergeList unions two list bodies by entry, preserving the order from ours and
 // appending any items only in theirs. An item both sides list keeps ours'
 // line, unless ours left it as it was in base and theirs edited it: then
 // theirs' edit is taken, so an updated description from the other PC isn't
 // reverted just because this PC touched a different item in the section.
-func mergeList(base, ours, theirs string) string {
+//
+// With drop, deletions count line by line: where one side has no line at all for
+// an entry, each line of the other side for it that was in base goes, and each
+// line that side wrote anew stays. So an edited entry stays. An empty base drops
+// nothing.
+//
+// A side deletes only while it still holds at least one entry that base had,
+// edited or not. A list that was emptied, rewritten as text, replaced or cut
+// off altogether has deleted nothing: lost notes are worse than entries that
+// come back. So the only entry of a list comes back when it is deleted while
+// the other side changes that list.
+//
+// With either, the order doesn't depend on which side is ours (see
+// placeByBase); without it, or when a side moved entries, ours comes first.
+func mergeList(base, ours, theirs string, drop, either bool) string {
 	lines := func(s string) map[string]string {
 		m := map[string]string{}
 		for _, l := range strings.Split(s, "\n") {
@@ -460,17 +644,38 @@ func mergeList(base, ours, theirs string) string {
 		}
 		return m
 	}
-	baseLines, theirsLines := lines(base), lines(theirs)
+	baseLines, oursLines, theirsLines := lines(base), lines(ours), lines(theirs)
+	inBase := map[string]bool{} // every line of base, trimmed
+	for _, l := range strings.Split(base, "\n") {
+		inBase[strings.TrimSpace(l)] = true
+	}
 
 	seen := map[string]bool{}
+	chosen := map[string]string{}
 	var out []string
 	add := func(s string, fromOurs bool) {
+		other := oursLines
+		if fromOurs {
+			other = theirsLines
+		}
+		// Whether the other side can have deleted anything: it has to hold
+		// an entry of base still.
+		deletes := false
+		for k := range other {
+			if drop && baseLines[k] != "" {
+				deletes = true
+			}
+		}
 		for _, l := range strings.Split(s, "\n") {
 			t := strings.TrimSpace(l)
 			if t == "" {
 				continue
 			}
 			k := listKey(l)
+			// The other side removed the entry: a line as in base goes too.
+			if deletes && inBase[t] && other[k] == "" {
+				continue
+			}
 			if seen[k] {
 				continue
 			}
@@ -483,15 +688,88 @@ func mergeList(base, ours, theirs string) string {
 				}
 			}
 			out = append(out, l)
+			chosen[k] = l
 		}
 	}
 	add(ours, true)
 	add(theirs, false)
+	if either {
+		if placed, ok := placeByBase(base, ours, theirs, chosen); ok {
+			out = placed
+		}
+	}
 	body := strings.Join(out, "\n")
-	if strings.HasSuffix(ours, "\n") || strings.HasSuffix(theirs, "\n") {
+	if len(out) > 0 && (strings.HasSuffix(ours, "\n") || strings.HasSuffix(theirs, "\n")) {
 		body += "\n"
 	}
 	return body
+}
+
+// placeByBase orders the chosen lines, keyed by entry, on base's order: an
+// added entry follows the base entry it follows on its side. The runs that the
+// two sides add at one place are ordered by their text. It reports false when
+// a side's base entries are not in base's order, which means it moved some.
+func placeByBase(base, ours, theirs string, chosen map[string]string) ([]string, bool) {
+	entries := func(s string) []string {
+		var out []string
+		for _, l := range strings.Split(s, "\n") {
+			if t := strings.TrimSpace(l); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	var baseKeys []string
+	for _, t := range entries(base) {
+		baseKeys = append(baseKeys, listKey(t))
+	}
+	// runs maps a position in baseKeys (-1: the start) to what a side adds after it.
+	runs := func(side string) (map[int][]string, bool) {
+		added := map[int][]string{}
+		at := -1
+		for _, t := range entries(side) {
+			k := listKey(t)
+			if !slices.Contains(baseKeys, k) {
+				added[at] = append(added[at], t)
+				continue
+			}
+			next := slices.Index(baseKeys[at+1:], k)
+			if next < 0 {
+				return nil, false
+			}
+			at += 1 + next
+		}
+		return added, true
+	}
+	o, oursInOrder := runs(ours)
+	t, theirsInOrder := runs(theirs)
+	if !oursInOrder || !theirsInOrder {
+		return nil, false
+	}
+
+	var out []string
+	seen := map[string]bool{}
+	emit := func(k string) {
+		if l, ok := chosen[k]; ok && !seen[k] {
+			seen[k] = true
+			out = append(out, l)
+		}
+	}
+	addRuns := func(at int) {
+		first, second := o[at], t[at]
+		if slices.Compare(second, first) < 0 {
+			first, second = second, first
+		}
+		for _, l := range slices.Concat(first, second) {
+			emit(listKey(l))
+		}
+	}
+	addRuns(-1)
+	for i, k := range baseKeys {
+		emit(k)
+		addRuns(i)
+	}
+	return out, true
 }
 
 // mergeDiff3 shells out to `git merge-file -p` for a 3-way text merge.

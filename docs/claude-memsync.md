@@ -201,15 +201,68 @@ commits.
 
 - The daemon never edits files in `~/.claude/projects/...` while a write is in
   progress — it copies into the mirror first, then any inbound changes from a
-  `git pull` are written back atomically.
+  `git pull` are written back atomically (for the one small gap see below).
 - The custom merge driver is registered in the local repo config and invoked by
   git via `.gitattributes` (`MEMORY.md merge=claude-memory-index`).
 - `MEMORY.md` edited on both PCs is merged by section on every cycle (Reconcile),
   not only at init. A merge that is clean is written to both sides. When it
-  conflicts, e.g. a section edited on one side only, which has no common base,
-  the `~/.claude` copy wins and the mirror copy is kept as
+  conflicts, e.g. a section of text edited on one side only, which has no common
+  base, the `~/.claude` copy wins and the mirror copy is kept as
   `<name>.from-remote-<random>`, once however often the same copy is set aside.
   Conflict markers are never written.
+- A pulled change replaces or deletes a note in `~/.claude` only if the copy there
+  is still the version last synced. A note you changed since, for example while the
+  pull ran, stays as it is. The incoming version is merged into a `MEMORY.md` when
+  that is clean, else it is kept as `<name>.from-remote-<random>` next to the
+  mirror copy, and the log says how many notes were left (`propagate: N note(s)
+  changed here since the last sync left as they are`). The next cycle shares yours.
+  If a merge drops a line of yours that is not committed yet, for example a second
+  entry for the same link, your text is first kept in `~/.claudesync/.state/replaced`.
+  A line that was committed and is dropped when git merges stays only in the commit
+  from before the pull, which git removes after some weeks.
+- The last look at a note and its replacement are two steps, normally well under a
+  millisecond apart: a text saved exactly between them, or written afterwards by a
+  program that already had the file open, is replaced without a copy.
+- While a host cannot decrypt its repo, the notes you write stay in `~/.claude` only
+  and are not copied into the mirror; the first cycle after its admission shares them,
+  once the changed recipients are accepted.
+  A version before v0.5.0-ev.3 did copy them. If such a host is still not admitted
+  after the upgrade, look at `git -C ~/.claudesync status` and move the new notes it
+  lists under `projects/` to another folder; the notes in `~/.claude` stay.
+- A list in a `MEMORY.md` section (or before the first section) is merged entry
+  by entry, also under a `# Title` or lines of text, which are merged apart, as
+  text. An entry is known by its first link, else by its whole line.
+  - An entry stays deleted when one PC removed it and the other left it as it
+    was. If the other PC edited it, the edited entry stays. With no common base
+    nothing counts as deleted. A deletion made while the daemon is not running
+    comes back, because the merge at its start has no common older version.
+  - A PC's deletions count only while its list still holds at least one entry of
+    the common older version. A list that was emptied, rewritten as text,
+    replaced or cut off altogether deletes nothing. So the only entry of a list
+    comes back when one PC deletes it while the other changes that list.
+  - A file cut in the middle looks like real deletions: the entries after the
+    cut go, and so do later sections that the other PC did not change.
+  - An empty `MEMORY.md` deletes nothing when both PCs changed the file: the
+    other PC's text is kept. When only one PC changed the file and emptied it,
+    git takes the empty file without asking the merge program (a known limit).
+  - To get text back after a cut or emptied file, look in the git history of the
+    sync folder. `git -C ~/.claudesync log --oneline -- <file>` lists the
+    versions and `git -C ~/.claudesync show <version>:<file>` prints one. In an
+    encrypted repo the stored versions are ciphertext: add `--textconv` to
+    `show`.
+  - Under a title or text, an entry that both PCs edited differently stops the
+    sync, as before, so that no text is lost. A `##` heading alone is not such a
+    title: directly under it, as at the top of the file, one version wins.
+  - Entries both PCs added at one place get the same order on either PC. When a
+    PC moved entries, or there is no common base, the merging PC's order is kept.
+  - Text after the list, an entry over several lines or a nested list is not
+    merged this way: it is merged as text and can conflict. So is a list under a
+    title or text in which two different lines carry the same first link: both
+    in one version (the common older one too), or a new one from each PC. With
+    nothing above the list and a list in both versions, such lines are combined
+    and only one of them is kept; with an entry that both PCs edited, that of
+    the PC that merges. Nested items are combined there with nothing counted as
+    deleted.
 - Two PCs editing the same lines of the same committed file is rare in practice
   (each memory file has a unique filename per topic). When it happens the pull
   never leaves conflict markers in your files; see
@@ -986,7 +1039,7 @@ configured in your environment:
 - **HTTPS with Git Credential Manager** (`gh auth login` on Windows populates
   this): zero extra setup.
 - **SSH**: ensure `ssh-agent` is running for your user session and your key is
-  loaded. On Linux, `systemctl --enable-linger <user>` keeps the user instance
+  loaded. On Linux, `loginctl enable-linger <user>` keeps the user instance
   running across logoffs if you want sync activity while not logged in.
 - **PAT in URL** (`https://<token>@github.com/...`): works but the token ends up
   in `~/.claudesync/.git/config`. Not recommended.
@@ -1406,7 +1459,7 @@ A denied folder's memory files and `*.jsonl` transcripts are never read for sync
 
 Each denied folder is logged once, by a short hash of its name and the reason, never by name or note contents. Keep rules for your own repos narrow (`github.com/<you>/*`, never `*`): a client's folder can only reach an own repo through an own rule.
 
-Rules are read once, at start; the denial decisions are re-checked on each pull tick, so a new checkout or a changed `origin` is noticed. Restart the daemon after editing `routes.json`.
+The daemon re-reads `routes.json` on each pull tick (the smallest `pullIntervalSec` of its repos, at most an hour) and re-checks the denial decisions then too, so an edited rule or alias, a new checkout or a changed `origin` is picked up within one tick. A file that no longer parses, or that gives a `mem-client-` or `mem-orch-` repo another `kind` than its name says, leaves the previous rules in force, and the routing log line for it is written once. Restarting applies an edit at once, but a daemon restarted with such a file does not start, so sync stops: check the file before you restart. Which repos the daemon runs, and each repo's `config.json`, are fixed at start. A rule naming a repo added to `repos` after start denies its folders until a restart; a repo removed from `repos` stops owning folders at the next tick, but its loop runs until a restart. Restart after adding or removing a repo, after changing a repo's `kind` or `config`, and after adding a `registry` (the related fetch and suggestion refresh are set up only at start).
 
 ### Renamed or transferred repos
 
@@ -1416,7 +1469,7 @@ Renaming a repo, or transferring it to another owner (`github.com/<old-owner>/<r
 { "remote": "github.com/<new-owner>/<repo>", "aliases": ["github.com/<old-owner>/<repo>"], "repo": "projects" }
 ```
 
-`aliases` (remote rules only, lowercased, globs like `remote`) match exactly as the main pattern does. Restart the daemon after editing.
+`aliases` (remote rules only, lowercased, globs like `remote`) match exactly as the main pattern does. Edits apply at the next pull tick (restart to apply them at once).
 
 As a safety net, when a folder is first routed by a remote rule the daemon also records the checkout's root commit(s) (`git rev-list --max-parents=0 HEAD`), the remote key, and the names its rules listed, in `identity.json` next to `owners.json`. If the remote key of that same folder later changes:
 
@@ -1466,7 +1519,7 @@ claude-memsync route home --suggest        # print one suggestion and why; chang
 claude-memsync route home --ask            # list the repos by kind, read one choice (terminal only)
 ```
 
-The suggestion comes from hints only: on macOS the personal repo (if configured); else an `orch` repo, then an `infra` repo, configured on this host; else `deny`. A home folder already pinned to the personal repo keeps that pin. `--ask` numbers the repos under personal / project / infra / orch / client / deny, marks the suggestion, and applies the choice you type (a number, a name, or Enter for the suggestion); without a terminal it refuses and tells you to pass the repo. `deny` never removes the pin, so a broader rule behind it cannot take the folder. Any change whose resulting route goes from a `client` or `orch` repo to any other repo (repos carry no client name, so another client's repo counts too), or from denied to a non-client repo on a host that keeps client or orch repos (including `--unpin`), needs `--confirm-move-out-of-client`; a move out of a client repo is logged like any other. The edit is atomic and happens under `routes.json.lock`; restart the daemon afterwards.
+The suggestion comes from hints only: on macOS the personal repo (if configured); else an `orch` repo, then an `infra` repo, configured on this host; else `deny`. A home folder already pinned to the personal repo keeps that pin. `--ask` numbers the repos under personal / project / infra / orch / client / deny, marks the suggestion, and applies the choice you type (a number, a name, or Enter for the suggestion); without a terminal it refuses and tells you to pass the repo. `deny` never removes the pin, so a broader rule behind it cannot take the folder. Any change whose resulting route goes from a `client` or `orch` repo to any other repo (repos carry no client name, so another client's repo counts too), or from denied to a non-client repo on a host that keeps client or orch repos (including `--unpin`), needs `--confirm-move-out-of-client`; a move out of a client repo is logged like any other. The edit is atomic and happens under `routes.json.lock`; the daemon applies it at its next pull tick, or at once after a restart (a repo added to `repos` after start needs a restart first; see the routing rules above).
 
 To start a new host from another one, publish a template from a host that already works, then inherit it:
 
@@ -2063,8 +2116,10 @@ commit and no push. Every command that would commit refuses with a clear message
 shows `read-only`. The setting is `readOnly: true` in config.json; it is kept
 across a re-init, so an `init --force` never makes a read-only host writable. The
 remote must already hold the repo: a read-only host cannot make its first commit.
-A note you write locally on a read-only host stays local, and a pulled version of
-the same note replaces it.
+A note you write locally on a read-only host stays local, and the repo's version of
+the same note replaces it. The text it replaces is kept first, in
+`~/.claudesync/.state/replaced/<project>/<name>.<id>`, once per text; nothing
+removes these files, so delete them when you no longer need them.
 
 Give such a host a deploy key **without** write access (`gh repo deploy-key add
 <key-file> -t <label>`, leaving out `-w`), so GitHub itself refuses a push. In

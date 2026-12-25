@@ -590,10 +590,23 @@ func (s *routedSet) Start(ctx context.Context) (*running, error) {
 }
 
 // reload re-reads routes.json and swaps the table in atomically. A file that no
-// longer parses leaves the old table in force and is logged once.
+// longer parses leaves the old table in force and is logged once. A file whose
+// kinds contradict the remotes of the loaded configs is treated the same way.
 func (s *routedSet) reload() {
 	defer s.recheckForeign()
 	f, err := route.Load(s.Path)
+	if err == nil {
+		for _, name := range f.RepoNames() {
+			cfg, ok := s.Cfgs[name]
+			if !ok {
+				continue
+			}
+			if err = checkKindAgainstRemote(name, f.Repos[name].Kind, cfg.RemoteURL); err != nil {
+				err = fmt.Errorf("%s: %w (the remote is read from config.json at start; a restart re-reads it)", s.Path, err)
+				break
+			}
+		}
+	}
 	if err != nil {
 		if msg := err.Error(); msg != s.reloadErr {
 			s.reloadErr = msg

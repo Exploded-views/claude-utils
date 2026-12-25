@@ -302,6 +302,7 @@ func TestCandidatesBoundedWhenDirKeepsChanging(t *testing.T) {
 	var mu sync.Mutex
 	walks, bumps := 0, 0
 	bumping := true
+	start := time.Now()
 	inner := readDir
 	readDir = func(dir string, n int) ([]os.DirEntry, error) {
 		es, err := inner(dir, n)
@@ -311,6 +312,12 @@ func TestCandidatesBoundedWhenDirKeepsChanging(t *testing.T) {
 		if dir == m.big && bumping && bumps < 200 {
 			bumps++
 			_ = os.WriteFile(filepath.Join(m.big, fmt.Sprintf("bump%03d", bumps)), nil, 0600)
+			// Two changes in one tick of the file system's clock leave one
+			// mtime, and on most disks one size too, so set it apart.
+			at := start.Add(time.Duration(bumps) * time.Second)
+			if err := os.Chtimes(m.big, at, at); err != nil {
+				t.Error(err)
+			}
 		}
 		return es, err
 	}
@@ -365,6 +372,16 @@ func TestCandidatesFoldCaseOnCaseInsensitiveHosts(t *testing.T) {
 	}
 }
 
+// setOldMtime dates a dir an hour back, so that the next change to it moves its
+// mtime even within one tick of the file system's clock.
+func setOldMtime(t *testing.T, dir string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A folder whose directory did not exist when it was first asked about is
 // found once the directory is made: the remembered answer is re-checked.
 func TestMemoizedAnswerSeesDirCreatedLater(t *testing.T) {
@@ -372,6 +389,7 @@ func TestMemoizedAnswerSeesDirCreatedLater(t *testing.T) {
 	if err := os.MkdirAll(big, 0700); err != nil {
 		t.Fatal(err)
 	}
+	setOldMtime(t, big)
 	r := memoRouter()
 	dir := filepath.Join(big, "later")
 	if got := r.Candidates(escape(dir)); len(got) != 0 {

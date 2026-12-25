@@ -13,8 +13,8 @@ CI in [ci.md](ci.md), and user-visible changes in
 
 The fork turns `claude-memsync` from "one private repo per person" into an
 encrypted, layered memory store for people who work across several machines
-and several confidential contexts. The other tools (`distill`, `claude-focus`)
-are as upstream ships them.
+and several confidential contexts. `claude-focus` and the distill skills are as
+upstream ships them; the `distill` command has fork changes.
 
 ## Relationship to upstream
 
@@ -22,9 +22,12 @@ This repo is a fork of
 [MarimerLLC/claude-utils](https://github.com/MarimerLLC/claude-utils), under
 the same MIT licence and copyright.
 
-- `main` mirrors upstream's `main` and carries no fork changes.
+- `main` follows upstream's `main` and carries no fork changes. It can be some
+  commits behind.
 - `integ/next` holds the fork's work. Releases are tagged from it with an
   `-ev.N` suffix (`v0.3.0-ev.1`) that keeps them apart from upstream's tags.
+- Use this fork or upstream for a sync repo, not both. Upstream's `v0.3.0` and later
+  name the project folders inside the sync repo differently.
 - The Go module path stays `github.com/MarimerLLC/claude-utils`.
 - Upstream's `ci.yml` stays; the fork's own checks are in `fork-ci.yml`, whose
   jobs are skipped in upstream's repository. Files the fork changes for its
@@ -142,12 +145,14 @@ instead; see [releases.md](releases.md).
 ## Known follow-ups
 
 Open work, tracked as [GitHub issues](https://github.com/Exploded-views/claude-utils/issues).
-None of these is in a release; the rest of these docs describe what ships.
+None of these is in a release. The rest of these docs describe `integ/next`, which can be
+ahead of the last release; a section "Unreleased" in the [CHANGELOG](../CHANGELOG.md), when there
+is one, lists the difference.
 
 | Issue | What |
 |---|---|
 | [#2](https://github.com/Exploded-views/claude-utils/issues/2) | Consistent repo keys across hosts. Keys in `routes.json` can differ between hosts, so a command printed on one host can fail on another; `--repo` already accepts the GitHub repo name for that reason |
-| [#5](https://github.com/Exploded-views/claude-utils/issues/5) | A precomputed changes index, so per-prompt hooks spawn no git. The performance budgets are already enforced by tests and shipped as budget archives (see [releases.md](releases.md#the-budget-bench)) |
+| [#5](https://github.com/Exploded-views/claude-utils/issues/5) | A precomputed changes index, so per-prompt hooks spawn no git. The performance budgets are covered by budget tests that are run by hand, and shipped as budget archives (see [releases.md](releases.md#the-budget-bench)) |
 | [#10](https://github.com/Exploded-views/claude-utils/issues/10) | A `release <repo>` command to lift a private-only hold on purpose |
 
 Also planned and not built: `join self` (break-glass join with no member

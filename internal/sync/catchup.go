@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"bytes"
 	"log"
 	"os"
 	"path/filepath"
@@ -135,6 +134,7 @@ func (l *Loop) catchUp(repo *gitwt.Repo, roots Roots) error {
 		return err
 	}
 	g := newPathGuard(l.Cfg)
+	roots.readOnly = l.Cfg.ReadOnly
 	if err := propagate(repo, roots, rec, head, skip, g); err != nil {
 		return err
 	}
@@ -190,13 +190,14 @@ func catchUpSkips(repo *gitwt.Repo, roots Roots, rec, head string) (map[string]b
 			skip[p] = true // never copy ciphertext; a later re-encryption brings the file again
 			continue
 		}
-		curOK, cur := readIfExists(filepath.Join(roots.Claude, hash, "memory", name))
+		curOK, curBytes := readIfExists(filepath.Join(roots.Claude, hash, "memory", name))
+		cur := noteText{curOK, curBytes}
 		recBytes, recOK := blobAt(repo, rec, p)
-		if curOK == recOK && bytes.Equal(cur, recBytes) {
+		if cur.same(noteText{recOK, recBytes}) {
 			continue
 		}
 		incoming, headOK := blobAt(repo, head, p)
-		if curOK == headOK && bytes.Equal(cur, incoming) {
+		if cur.same(noteText{headOK, incoming}) {
 			continue // already there: the record write was missed
 		}
 		skip[p] = true
