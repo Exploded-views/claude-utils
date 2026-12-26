@@ -77,23 +77,36 @@ var afterFetch = func(*gitwt.Repo) {}
 // stoppedByMarkedPull reports whether a rebase is stopped and the daemon's
 // marked pull started it: the newest rebase start in HEAD's reflog is the one
 // that carries the marker's nonce. A merge is never the daemon's, as its pull
-// is a rebase. Without a marker nothing qualifies.
-func stoppedByMarkedPull(repo *gitwt.Repo) bool {
+// is a rebase. Without a marker nothing qualifies. An error means that nobody
+// can tell now, so the marker must stay.
+func stoppedByMarkedPull(repo *gitwt.Repo) (bool, error) {
 	b, err := os.ReadFile(pullMarkerPath(repo))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	nonce := strings.TrimSpace(string(b))
-	if err != nil || nonce == "" || !repo.RebaseInProgress() || repo.MergeInProgress() {
-		return false
+	if nonce == "" {
+		return false, nil
+	}
+	if on, err := repo.RebaseStopped(); !on || err != nil {
+		return false, err
+	}
+	if on, err := repo.MergeStopped(); on || err != nil {
+		return false, err
 	}
 	subjects, err := repo.ReflogSubjects(reflogDepth)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("%w about its reflog: %w", gitwt.ErrNoAnswer, err)
 	}
 	for _, s := range subjects {
 		if isRebaseStart(s) {
-			return strings.HasPrefix(s, pullAction(nonce)+" (start): ")
+			return strings.HasPrefix(s, pullAction(nonce)+" (start): "), nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // isRebaseStart reports whether a reflog subject is a rebase's start entry,
@@ -111,8 +124,11 @@ func isRebaseStart(subject string) bool {
 // With one stopped it stays, for the next start to judge.
 func ClearStalePullMarker(dir string) error {
 	repo := gitwt.New(dir)
-	if !repo.IsRepo() || handResolving(repo) {
+	if !repo.IsRepo() {
 		return nil
+	}
+	if on, err := operationStopped(repo); on || err != nil {
+		return err
 	}
 	if err := os.Remove(pullMarkerPath(repo)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -121,9 +137,10 @@ func ClearStalePullMarker(dir string) error {
 }
 
 // clearPullMark removes the marker, unless a rebase or merge the pull started
-// is still stopped: that one is still the daemon's to abort.
+// is still stopped, or git does not say: that one is still the daemon's to
+// abort, and without the marker it would pass for the user's.
 func clearPullMark(repo *gitwt.Repo) {
-	if stoppedByMarkedPull(repo) {
+	if ours, err := stoppedByMarkedPull(repo); ours || err != nil {
 		return
 	}
 	_ = os.Remove(pullMarkerPath(repo))
@@ -135,20 +152,40 @@ var errHandResolving = errors.New("a rebase or merge is in progress in the sync 
 
 // handResolving reports whether a rebase or merge is stopped in the sync repo.
 // Where the daemon checks it, nothing of its own can be: what its pull left
-// was aborted at the start of the cycle.
+// was aborted at the start of the cycle. It is false too when git did not
+// answer: ask operationStopped where that matters.
 func handResolving(repo *gitwt.Repo) bool {
-	return repo.RebaseInProgress() || repo.MergeInProgress()
+	on, _ := operationStopped(repo)
+	return on
+}
+
+// operationStopped is handResolving with an error when git did not say.
+func operationStopped(repo *gitwt.Repo) (bool, error) {
+	if on, err := repo.RebaseStopped(); on || err != nil {
+		return on, err
+	}
+	return repo.MergeStopped()
 }
 
 // abortDaemonInterrupted is abortInterrupted for what the daemon's own pull
 // left. A stopped rebase or merge that the marked pull did not start is the
 // user's, and is left alone: it returns errHandResolving.
 func abortDaemonInterrupted(repo *gitwt.Repo) error {
-	if handResolving(repo) && !stoppedByMarkedPull(repo) {
-		// A marker here is a stale one, from a pull that ended without
-		// clearing it; it must not claim a rebase started later.
-		_ = os.Remove(pullMarkerPath(repo))
-		return errHandResolving
+	on, err := operationStopped(repo)
+	if err != nil {
+		return err
+	}
+	if on {
+		ours, err := stoppedByMarkedPull(repo)
+		if err != nil {
+			return err
+		}
+		if !ours {
+			// A marker here is a stale one, from a pull that ended without
+			// clearing it; it must not claim a rebase started later.
+			_ = os.Remove(pullMarkerPath(repo))
+			return errHandResolving
+		}
 	}
 	if err := abortInterrupted(repo); err != nil {
 		return err
@@ -166,12 +203,16 @@ func abortDaemonInterrupted(repo *gitwt.Repo) error {
 // where the operation found them; the local commits are kept.
 func abortInterrupted(repo *gitwt.Repo) error {
 	var errs []error
-	if repo.RebaseInProgress() {
+	if on, err := repo.RebaseStopped(); err != nil {
+		errs = append(errs, err)
+	} else if on {
 		if err := repo.RebaseAbort(); err != nil {
 			errs = append(errs, fmt.Errorf("abort rebase: %w", err))
 		}
 	}
-	if repo.MergeInProgress() {
+	if on, err := repo.MergeStopped(); err != nil {
+		errs = append(errs, err)
+	} else if on {
 		if err := repo.MergeAbort(); err != nil {
 			errs = append(errs, fmt.Errorf("abort merge: %w", err))
 		}
@@ -189,7 +230,11 @@ var conflictMarkers = regexp.MustCompile(`(?m)^(?:<{7} |={7}\r?$|>{7} )`)
 // text and is not looked at. The error gives a count, as the paths may match
 // the denylist.
 func refuseConflictMarkers(repo *gitwt.Repo) error {
-	if !repo.RebaseInProgress() && !repo.MergeInProgress() && !repo.HasUnmerged() {
+	on, err := operationStopped(repo)
+	if err != nil {
+		return err
+	}
+	if !on && !repo.HasUnmerged() {
 		return nil
 	}
 	dirty, err := repo.DirtyPaths("")

@@ -306,7 +306,7 @@ func (l *Loop) noticeKeyless(repo *gitwt.Repo) {
 // the synced head is not recorded, so catchUp copies the new content once the
 // host can read it.
 func (l *Loop) keylessPull(repo *gitwt.Repo) {
-	if handResolving(repo) {
+	if on, err := operationStopped(repo); on || err != nil {
 		return
 	}
 	if err := runPull(repo, l.Branch); err != nil {
@@ -379,7 +379,7 @@ func (l *Loop) startCycle(repo *gitwt.Repo, roots Roots) bool {
 	if err != nil {
 		l.logln("recover earlier cycle:", newPathGuard(l.Cfg).Err(err))
 	}
-	if parkedExists(repo) || repo.RebaseInProgress() || repo.MergeInProgress() {
+	if on, err := operationStopped(repo); on || err != nil || parkedExists(repo) {
 		l.logln("reconcile skipped: held-back files are still parked or a rebase/merge is unresolved; retrying next cycle")
 		return false
 	}
@@ -611,6 +611,12 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		l.logln(errHandResolving)
 		return errHandResolving
 	}
+	// Without git's answer the cycle ends where it stands. Whatever is parked
+	// or stopped stays as it is, for the next cycle to put in order.
+	noAnswer := func(err error) error {
+		settled = false
+		return fmt.Errorf("the cycle ends here: %w", err)
+	}
 	defer func() {
 		if settled {
 			if rerr := recordHead(repo); rerr != nil {
@@ -622,7 +628,9 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 	// The check in takeRecovery ran at the start of the cycle, which may have
 	// been long ago: the user may have started a rebase since. Staging or
 	// committing in the middle of it would corrupt it.
-	if handResolving(repo) {
+	if on, err := operationStopped(repo); err != nil {
+		return noAnswer(err)
+	} else if on {
 		return pause()
 	}
 	clearPaused(repo)
@@ -649,20 +657,28 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 	// and put back afterwards (see park.go). The deferred finish runs whatever
 	// happens below, and tries every path.
 	defer func() {
+		if errors.Is(err, gitwt.ErrNoAnswer) {
+			return // a rebase may be stopped: the next cycle looks at that first
+		}
 		if ferr := finishParked(repo, roots); ferr != nil {
 			err = errors.Join(err, fmt.Errorf("restore held-back files: %w", ferr))
 		}
 	}()
 	// Once more right before the pull, ahead of the park, which resets files.
 	beforePullCheck(repo)
-	if handResolving(repo) {
+	if on, err := operationStopped(repo); err != nil {
+		return noAnswer(err)
+	} else if on {
 		return pause()
 	}
 	st, err := parkUncommitted(repo)
 	if err != nil {
 		return fmt.Errorf("park held-back files: %w", err)
 	}
-	preRev, _ := repo.Run("rev-parse", "HEAD")
+	preRev, err := askHead(repo)
+	if err != nil {
+		return noAnswer(err)
+	}
 	var conflictErr error
 	// The marker names the rebase for the reflog, so the next start knows a
 	// rebase found stopped is ours to abort; it stays while one is.
@@ -672,7 +688,8 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 			return err // nothing merged, nothing pushed
 		}
 		l.refused = ""
-		if repo.RebaseInProgress() && l.Cfg.ArchiveDeletes && !l.Cfg.ReadOnly {
+		stopped, serr := repo.RebaseStopped()
+		if serr == nil && stopped && l.Cfg.ArchiveDeletes && !l.Cfg.ReadOnly {
 			// Two hosts archiving one note conflict in a way that needs no
 			// decision (see archive_resolve.go); anything else stays stopped.
 			n, rerr := resolveArchiveConflicts(repo)
@@ -682,13 +699,17 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 			if rerr != nil {
 				l.logln("pull:", g.Err(rerr))
 			}
-			if !repo.RebaseInProgress() && rerr == nil {
+			if stopped, serr = repo.RebaseStopped(); serr == nil && !stopped && rerr == nil {
 				err = nil
 			}
 		}
+		if serr != nil {
+			l.logln("pull:", g.Err(err))
+			return noAnswer(serr)
+		}
 		if err == nil {
 			// resolved: the pull is done
-		} else if repo.RebaseInProgress() {
+		} else if stopped {
 			conflictErr = abortRebaseConflict(repo)
 		} else {
 			// Don't propagate first-time failure (no upstream yet); push will create it.
@@ -700,19 +721,25 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 	if errors.Is(conflictErr, errHandResolving) {
 		return pause()
 	}
-	postRev, _ := repo.Run("rev-parse", "HEAD")
+	postRev, err := askHead(repo)
+	if err != nil {
+		return noAnswer(errors.Join(conflictErr, err))
+	}
 	if conflictErr == nil && l.Cfg.ArchiveDeletes && !l.Cfg.ReadOnly && strings.TrimSpace(preRev) != strings.TrimSpace(postRev) && strings.TrimSpace(preRev) != "" {
 		// An edit that merged into an archive copy is put back (archive_repair.go).
 		n, rerr := repairEditedArchives(repo, l.Cfg, strings.TrimSpace(preRev), strings.TrimSpace(postRev))
 		if rerr != nil {
 			// Never leave a mismatched copy: back to where the cycle began.
 			if _, e := repo.Run("reset", "--hard", strings.TrimSpace(preRev)); e != nil {
+				settled = false // still pulled, and not propagated
 				rerr = errors.Join(rerr, e)
 			}
 			conflictErr = fmt.Errorf("pull: could not restore an edited archived note (%s); the pull was undone, local commits kept, nothing propagated or pushed", g.Err(rerr))
 		} else if n > 0 {
 			l.logln(fmt.Sprintf("pull: restored %d note(s) edited after they were archived (the archive copies are unchanged)", n))
-			postRev, _ = repo.Run("rev-parse", "HEAD")
+			if postRev, err = askHead(repo); err != nil {
+				return noAnswer(err)
+			}
 		}
 	}
 	if conflictErr == nil && strings.TrimSpace(preRev) != strings.TrimSpace(postRev) && strings.TrimSpace(preRev) != "" {
@@ -776,7 +803,9 @@ var beforePullCheck = func(*gitwt.Repo) {}
 // user started in the meantime makes the pull fail without touching it; that
 // is errHandResolving.
 func abortRebaseConflict(repo *gitwt.Repo) error {
-	if !stoppedByMarkedPull(repo) {
+	if ours, err := stoppedByMarkedPull(repo); err != nil {
+		return fmt.Errorf("pull: %w", err)
+	} else if !ours {
 		return errHandResolving
 	}
 	conflicted, _ := repo.UnmergedPaths()

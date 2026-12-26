@@ -102,11 +102,8 @@ func (m *Manifest) Save(syncDir string) error {
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
-	if err := os.MkdirAll(filepath.Dir(ManifestPath(syncDir)), 0700); err != nil {
-		return err
-	}
-	return os.WriteFile(ManifestPath(syncDir), b, 0600)
+	// Never in place: a run may be ended at any moment.
+	return writeSynced(ManifestPath(syncDir), append(b, '\n'))
 }
 
 // Has reports whether the given relative path (e.g. "<hash>/memory/MEMORY.md",

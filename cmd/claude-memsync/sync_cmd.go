@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -168,6 +169,7 @@ func (p *syncPlan) run(opts guardOpts, limit time.Duration) int {
 			held[name] = p.cfgs[name]
 		}
 	}
+	defer proc.KillAll() // before the locks are given back: nothing of this run works on
 
 	var guard *routedSet
 	var loops map[string]*syncpkg.Loop
@@ -214,15 +216,17 @@ func (p *syncPlan) run(opts guardOpts, limit time.Duration) int {
 	return code
 }
 
-// lateRouting fails the run's repos once git ran out of time in routing. A pull
-// would move the mirror of the skipped folder on, and the next run would take
-// the old Claude copy for the newer one.
+// lateRouting fails the run's repos once git or ssh ran out of time in routing.
+// A pull would move the mirror of the skipped folder on, and the next run would
+// take the old Claude copy for the newer one. So every folder is looked up
+// before the first repo, and a lookup that is late after that holds the repo
+// (see Loop.Hold in start).
 func (p *syncPlan) lateRouting() error {
 	if p.set == nil {
 		return nil
 	}
 	if n := p.set.Router.Timeouts(); n > 0 {
-		return fmt.Errorf("routing: git ran out of time for %d folder(s); not synced, so that no pull overtakes a skipped folder", n)
+		return fmt.Errorf("routing: git or ssh ran out of time for %d folder(s); not synced, so that no pull overtakes a skipped folder", n)
 	}
 	return nil
 }
@@ -310,7 +314,7 @@ func (p *syncPlan) start(opts guardOpts, halt *syncStop, held map[string]config.
 		// the run itself cut short says nothing about the repo.
 		if err := startCheck(cfg); err != nil {
 			failed[name] = fmt.Errorf("private-only check: %w", err)
-			if halt.cut() == nil {
+			if halt.cut() == nil && !halt.signalled() {
 				keepHold(cfg.SyncDir, err)
 			}
 			continue
@@ -338,7 +342,7 @@ func (p *syncPlan) start(opts guardOpts, halt *syncStop, held map[string]config.
 	p.set.fmu.Unlock()
 	guard.recheckForeign()
 	for name, loop := range loops {
-		loop.Hold = func() bool { return guard.held(name) }
+		loop.Hold = func() bool { return guard.held(name) || p.lateRouting() != nil }
 	}
 	// The expiries are written into the registry, so only while we hold it.
 	if p.set.File.Registry != "" {
@@ -351,8 +355,16 @@ func (p *syncPlan) start(opts guardOpts, halt *syncStop, held map[string]config.
 		}
 	}
 	if primary, ok := p.set.Primary(); ok {
-		if !p.set.Router.WarmWithin(claudeFolders(primary.ClaudeProjectsDir), warmDeadline) {
-			log.Printf("routing: start-up resolution is still running after %v; the rest is decided as git answers", warmDeadline)
+		// Unlike the service this waits for every answer (see lateRouting); each
+		// git and ssh has its own time limit.
+		warm := make(chan struct{})
+		go func() {
+			defer close(warm)
+			p.set.Router.Warm(claudeFolders(primary.ClaudeProjectsDir))
+		}()
+		select {
+		case <-warm:
+		case <-halt.ending: // no repo is started any more
 		}
 	}
 	return guard, loops
@@ -369,8 +381,9 @@ func keepHold(syncDir string, err error) {
 
 // syncStop ends a run early: after a signal, or when its time is over.
 type syncStop struct {
-	seen atomic.Bool
-	why  atomic.Pointer[error] // why git was killed, set before it is
+	seen   atomic.Bool
+	why    atomic.Pointer[error] // why git was killed, set before it is
+	ending chan struct{}         // closed at the first signal, or when git is killed
 }
 
 // signalled reports a first signal: no further repo is started.
@@ -390,7 +403,8 @@ func (s *syncStop) cut() error {
 func watchSyncStop(limit time.Duration) (s *syncStop, stop func()) {
 	sigs, stopSigs := notifySignals()
 	syncOwnsSignals.Store(true)
-	s = &syncStop{}
+	s = &syncStop{ending: make(chan struct{})}
+	end := sync.OnceFunc(func() { close(s.ending) })
 	grace := syncGrace
 	var over <-chan time.Time
 	var timer *time.Timer
@@ -405,6 +419,7 @@ func watchSyncStop(limit time.Duration) (s *syncStop, stop func()) {
 		kill := func(why error) {
 			s.why.CompareAndSwap(nil, &why)
 			proc.KillAll()
+			end()
 		}
 		for {
 			select {
@@ -412,6 +427,7 @@ func watchSyncStop(limit time.Duration) (s *syncStop, stop func()) {
 				if !s.seen.Swap(true) {
 					log.Printf("sync: interrupted: finishing this repo, %s at most (press again to stop now)", grace)
 					late = time.After(grace)
+					end()
 					continue
 				}
 				proc.KillAll()

@@ -16,6 +16,7 @@ import (
 	"github.com/MarimerLLC/claude-utils/internal/agecrypt"
 	"github.com/MarimerLLC/claude-utils/internal/gitwt"
 	"github.com/MarimerLLC/claude-utils/internal/merge"
+	"github.com/MarimerLLC/claude-utils/internal/proc"
 )
 
 // Parking sets the uncommitted files of the sync work-tree aside around the
@@ -94,6 +95,12 @@ func savePark(repo *gitwt.Repo) (*parkState, error) {
 		return nil, err
 	}
 	st := &parkState{}
+	if len(dirty) > 0 {
+		// Before anything is written: a park must know where the pull began.
+		if st.PreRev, err = askHead(repo); err != nil { // "" on an unborn branch
+			return nil, err
+		}
+	}
 	// Bytes with no state file beside them are nobody's, or the only copy of a
 	// set-aside that failed halfway: never deleted, moved aside.
 	if err := setAsideOrphanBytes(repo); err != nil {
@@ -129,8 +136,6 @@ func savePark(repo *gitwt.Repo) (*parkState, error) {
 	if len(st.Paths) == 0 {
 		return nil, nil
 	}
-	rev, _ := repo.Run("rev-parse", "HEAD") // fails on an unborn branch: ""
-	st.PreRev = strings.TrimSpace(rev)
 	if err := writeParkState(repo, st); err != nil {
 		return nil, err
 	}
@@ -222,6 +227,9 @@ func loadPark(repo *gitwt.Repo) (*parkState, error) {
 			return nil, fmt.Errorf("%w: %s holds an unknown kind %q", errBrokenPark, parkedJSON, e.Kind)
 		}
 	}
+	if st.PreRev == "HEAD" { // how earlier versions wrote an unborn branch
+		st.PreRev = ""
+	}
 	return &st, nil
 }
 
@@ -233,6 +241,9 @@ func loadPark(repo *gitwt.Repo) (*parkState, error) {
 // For a path the pull changed (preRev..HEAD), the incoming version is kept
 // first (keepIncoming). Then the parked version is restored from the saved
 // bytes, for every path alike.
+//
+// A git that gives no answer has not said that the pull changed nothing: then
+// every path stays parked for the next try.
 func finishParked(repo *gitwt.Repo, roots Roots) error {
 	st, err := loadPark(repo)
 	if errors.Is(err, errBrokenPark) {
@@ -249,9 +260,14 @@ func finishParked(repo *gitwt.Repo, roots Roots) error {
 		return err
 	}
 	upstream := map[string]bool{}
-	postRev, _ := repo.Run("rev-parse", "HEAD")
-	postRev = strings.TrimSpace(postRev)
-	if st.PreRev != "" && postRev != "" && st.PreRev != postRev {
+	postRev, err := askHead(repo)
+	if err != nil {
+		return err
+	}
+	if st.PreRev != "" && postRev == "" {
+		return errors.New("the branch has no commit, but had one when the files were parked")
+	}
+	if st.PreRev != "" && st.PreRev != postRev {
 		out, err := repo.Run("diff", "--name-only", "-z", "--no-renames", st.PreRev, postRev)
 		if err != nil {
 			return err // without it we could not tell what the pull changed
@@ -277,6 +293,11 @@ func finishParked(repo *gitwt.Repo, roots Roots) error {
 	if backedUp > 0 {
 		// Count only: a path may itself match the denylist.
 		log.Printf("scrub: %d held-back file(s) changed upstream; incoming copies kept as .from-remote-*", backedUp)
+	}
+	if len(errs) > 0 && proc.Stopped() {
+		// The stop is the reason, not the path: it counts as no failure.
+		st.Paths = left
+		return errors.Join(append(errs, writeParkState(repo, st))...)
 	}
 	if len(errs) > 0 {
 		// A path that fails again and again would block sync for good: after
@@ -483,7 +504,10 @@ func keepIncoming(repo *gitwt.Repo, roots Roots, preRev, p string, saved []byte,
 	if hash, name, ok := splitMirrorPath(p); ok && roots.owns(hash) && name == "MEMORY.md" && existed {
 		cp := filepath.Join(roots.Claude, hash, "memory", name)
 		if cur, err := os.ReadFile(cp); err == nil && bytes.Equal(cur, saved) {
-			base, _ := repo.Run("show", preRev+":"+p) // "" when it did not exist
+			base, err := repo.Run("show", preRev+":"+p) // "" when it did not exist
+			if gitwt.ExitCode(err) < 0 {
+				return false, saved, fmt.Errorf("%w about the base of a held-back index: %w", gitwt.ErrNoAnswer, err)
+			}
 			pb, perr := agecrypt.PlainReader(repo)([]byte(base))
 			// Never merge against ciphertext: if the base (or either side)
 			// cannot be read, fall through to the backup.

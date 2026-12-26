@@ -173,10 +173,15 @@ limit). When the time is over, git is killed, and the repo being synced and the
 ones after it fail. The first Ctrl-C (or SIGTERM) lets the repo being synced
 finish, for 60 seconds at most, and skips the rest; a second one stops at once.
 Nobody can type a password during a run: a remote that needs one fails, at the
-latest when the time is over. If git is killed while it writes, it can leave
+latest when the time is over (with `--timeout 0`, an `ssh` that asks for one
+waits until you stop the run). If git is killed while it writes, it can leave
 `.git/index.lock` in the sync folder, and every later run fails and names that
-file: delete it once no git runs there. If git runs out of time while the
-folders are routed, the run's repos fail, so that no pull overtakes a folder
+file: delete it once no git runs there. The next run puts the rest in order: it
+aborts a rebase the kill left stopped, with the local commits kept, and puts
+back the notes that were set aside for the pull.
+
+The folders are routed before the first repo is synced. If git or `ssh` runs
+out of time there, the run's repos fail, so that no pull overtakes a folder
 that was skipped.
 
 Links in a memory folder are never synced.

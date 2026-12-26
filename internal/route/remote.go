@@ -535,51 +535,67 @@ func gitOut(dir string, args ...string) (string, error) {
 }
 
 // sshHostname asks ssh which real host an alias stands for (ssh -G reads the
-// user's ssh config and does not connect). "" when it cannot say.
-func sshHostname(host string) string {
+// user's ssh config and does not connect). "" when it cannot say, and an error
+// when it was not given the time to.
+func sshHostname(host string) (string, error) {
 	if host == "" || strings.HasPrefix(host, "-") {
-		return "" // would be read as an ssh option
+		return "", nil // would be read as an ssh option
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", "-G", "--", host).Output()
-	if err != nil {
-		return ""
+	c := proc.CommandContext(ctx, "ssh", "-G", "--", host)
+	c.WaitDelay = time.Second
+	var out bytes.Buffer
+	c.Stdout = &out
+	if err := proc.Run(c); err != nil {
+		if ctx.Err() != nil || proc.Stopped() {
+			return "", errors.New("ssh did not answer in time")
+		}
+		return "", nil
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out.String(), "\n") {
 		if f := strings.Fields(line); len(f) == 2 && strings.EqualFold(f[0], "hostname") {
-			return f[1]
+			return f[1], nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // rewriteSSHHost replaces the host of an ssh or scp-style URL by what lookup
 // says it really is, so an alias from ssh config gives the key of the real host.
-func rewriteSSHHost(raw string, lookup func(string) string) string {
+// An error is lookup's.
+func rewriteSSHHost(raw string, lookup func(string) (string, error)) (string, error) {
 	if lookup == nil {
-		return raw
+		return raw, nil
 	}
 	if strings.Contains(raw, "://") {
 		u, err := url.Parse(raw)
 		if err != nil || (u.Scheme != "ssh" && u.Scheme != "git+ssh" && u.Scheme != "ssh+git") {
-			return raw
+			return raw, nil
 		}
-		if real := lookup(u.Hostname()); real != "" && real != u.Hostname() {
+		real, err := lookup(u.Hostname())
+		if err != nil {
+			return "", err
+		}
+		if real != "" && real != u.Hostname() {
 			if p := u.Port(); p != "" {
 				u.Host = real + ":" + p
 			} else {
 				u.Host = real
 			}
-			return u.String()
+			return u.String(), nil
 		}
-		return raw
+		return raw, nil
 	}
 	if m := scpLike.FindStringSubmatchIndex(raw); m != nil && !(len(raw) > 1 && raw[1] == ':' && isLetter(raw[0])) {
 		host := raw[m[2]:m[3]]
-		if real := lookup(host); real != "" && real != host {
-			return raw[:m[2]] + real + raw[m[3]:]
+		real, err := lookup(host)
+		if err != nil {
+			return "", err
+		}
+		if real != "" && real != host {
+			return raw[:m[2]] + real + raw[m[3]:], nil
 		}
 	}
-	return raw
+	return raw, nil
 }

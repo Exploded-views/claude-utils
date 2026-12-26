@@ -38,8 +38,8 @@ const maxResolveRounds = 100
 func resolveArchiveConflicts(repo *gitwt.Repo) (int, error) {
 	total := 0
 	for round := 0; round < maxResolveRounds; round++ {
-		if !repo.RebaseInProgress() || !stoppedByMarkedPull(repo) {
-			return total, nil
+		if ours, err := stoppedByMarkedPull(repo); !ours || err != nil {
+			return total, err
 		}
 		entries, err := repo.UnmergedEntries()
 		if err != nil {

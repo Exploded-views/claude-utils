@@ -114,6 +114,17 @@ func TestFinishParked_AfterAKillLeavesThePark(t *testing.T) {
 	}
 }
 
+func TestLoadPark_UnbornBranchOfAnEarlierVersion(t *testing.T) {
+	f := newPullFixture(t, map[string]string{"a.md": "a\n"})
+	old := &parkState{PreRev: "HEAD", Paths: []parkedPath{{Path: "projects/p1/memory/a.md", Kind: parkDeleted}}}
+	if err := writeParkState(f.repo, old); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := loadPark(f.repo); err != nil || st.PreRev != "" {
+		t.Errorf("%+v %v, want no commit", st, err)
+	}
+}
+
 // Killed after the diff and before the base is read: an index is not merged
 // against an empty base, and the stop counts as no failure of the path.
 func TestFinishParked_KilledBeforeTheBaseIsRead(t *testing.T) {

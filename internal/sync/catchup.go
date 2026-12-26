@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -47,11 +48,21 @@ func MoveSyncedHead(repo *gitwt.Repo, from, to string) error {
 
 // headRev is HEAD's commit id; "" on an unborn branch.
 func headRev(repo *gitwt.Repo) string {
+	rev, _ := askHead(repo)
+	return rev
+}
+
+// askHead is HEAD's commit, "" on a branch without one. An error means that git
+// did not say.
+func askHead(repo *gitwt.Repo) (string, error) {
 	rev, err := repo.Run("rev-parse", "--verify", "--quiet", "HEAD")
-	if err != nil {
-		return ""
+	switch gitwt.ExitCode(err) {
+	case 0:
+		return strings.TrimSpace(rev), nil
+	case 1:
+		return "", nil
 	}
-	return strings.TrimSpace(rev)
+	return "", fmt.Errorf("%w about HEAD: %w", gitwt.ErrNoAnswer, err)
 }
 
 // loadSyncedHead reads the record; "" when there is none.
@@ -72,9 +83,12 @@ var detachedLogged atomic.Bool
 // somewhere in the middle of the user's resolution, and recording it would make
 // the commits below it look propagated when they were never copied to ~/.claude.
 func recordHead(repo *gitwt.Repo) error {
-	head := headRev(repo)
-	if head == "" || handResolving(repo) {
-		return nil
+	head, err := askHead(repo)
+	if head == "" || err != nil {
+		return err
+	}
+	if on, err := operationStopped(repo); on || err != nil {
+		return err
 	}
 	if repo.HeadDetached() {
 		if !detachedLogged.Swap(true) {
@@ -104,9 +118,9 @@ func recordHead(repo *gitwt.Repo) error {
 //     kept there. A Claude copy that already equals the version at HEAD (a
 //     crash before the record write) is not a change of yours.
 func (l *Loop) catchUp(repo *gitwt.Repo, roots Roots) error {
-	head := headRev(repo)
-	if head == "" {
-		return nil
+	head, err := askHead(repo)
+	if head == "" || err != nil {
+		return err
 	}
 	rec, err := loadSyncedHead(repo)
 	if err != nil {
@@ -118,7 +132,9 @@ func (l *Loop) catchUp(repo *gitwt.Repo, roots Roots) error {
 	if rec == "" {
 		return recordHead(repo)
 	}
-	if _, err := repo.Run("cat-file", "-e", rec+"^{commit}"); err != nil {
+	if _, err := repo.Run("cat-file", "-e", rec+"^{commit}"); gitwt.ExitCode(err) < 0 {
+		return fmt.Errorf("%w about the synced head: %w", gitwt.ErrNoAnswer, err)
+	} else if err != nil {
 		log.Println("synced head record names an unknown commit; starting over from HEAD")
 		return recordHead(repo)
 	}

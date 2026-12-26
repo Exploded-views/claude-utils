@@ -9,6 +9,8 @@ fork are upstream's own releases.
 ## Unreleased
 
 - **`claude-memsync sync --once` syncs one time without the service**: for a host without it, or for a timer. It pulls and pushes every repo of the host (or one, with `--repo` or `--config`) after the checks of a service start, prints one line per repo and exits 0 only when each is level with its remote; what the service would log and retry is a failure. A repo the service holds is left to it. A run is limited to 10 minutes (`--timeout`), and stores in the manifest a hash of each note, so that the next run does not bring back a line you removed. *Upstream candidate.*
+- **A git that fails right after a pull no longer costs a peer's text**: when git itself could not be started or was killed at that moment, the service took its silence for "nothing changed". A note the scrub held back then went over the text a peer had written in the same note, with no `.from-remote-*` copy kept; the text was only in the git history. A stopped rebase of the service could pass for one of yours in the same way. Now a cycle that gets no answer ends there, and the next one puts things in order. *Upstream candidate.*
+- **An `ssh` that is slow to resolve a host alias no longer routes a folder by the alias**: with a rule that matched the alias itself, the folder could go to the wrong repo. It now goes nowhere until `ssh` answers. *Upstream candidate.*
 
 ## v0.5.0-ev.3 (2026-12-24)
 

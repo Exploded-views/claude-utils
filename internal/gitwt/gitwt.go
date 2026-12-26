@@ -469,21 +469,62 @@ func (r *Repo) ReflogSubjects(n int) ([]string, error) {
 	return strings.Split(strings.TrimRight(out, "\n"), "\n"), nil
 }
 
-// RebaseInProgress reports whether a rebase is stopped in this work-tree, as a
-// conflicting `pull --rebase` leaves it.
-func (r *Repo) RebaseInProgress() bool {
-	return r.gitPathExists("rebase-merge") || r.gitPathExists("rebase-apply")
+// ErrNoAnswer is wrapped by the errors of questions git did not answer, because
+// it was killed or could not start. It never means that there is nothing.
+var ErrNoAnswer = errors.New("git gave no answer")
+
+// ExitCode is git's own exit status in err, an error of Run: 0 for nil, and -1
+// when git gave none, because it was killed, could not start, or was refused
+// after proc.KillAll.
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if proc.Stopped() || !errors.As(err, &ee) { // Windows gives a killed process a status too
+		return -1
+	}
+	return ee.ExitCode()
 }
 
-// MergeInProgress reports whether a merge is unfinished (MERGE_HEAD exists).
-func (r *Repo) MergeInProgress() bool {
-	return r.gitPathExists("MERGE_HEAD")
+// RebaseInProgress reports whether a rebase is stopped in this work-tree, as a
+// conflicting `pull --rebase` leaves it. It is false too when git did not
+// answer: ask RebaseStopped where that matters.
+func (r *Repo) RebaseInProgress() bool {
+	on, _ := r.RebaseStopped()
+	return on
 }
+
+// RebaseStopped is RebaseInProgress with an ErrNoAnswer when git did not say.
+func (r *Repo) RebaseStopped() (bool, error) {
+	on, err := r.gitPathExists("rebase-merge")
+	if on || err != nil {
+		return on, err
+	}
+	return r.gitPathExists("rebase-apply")
+}
+
+// MergeInProgress reports whether a merge is unfinished (MERGE_HEAD exists). It
+// is false too when git did not answer: ask MergeStopped where that matters.
+func (r *Repo) MergeInProgress() bool {
+	on, _ := r.MergeStopped()
+	return on
+}
+
+// MergeStopped is MergeInProgress with an ErrNoAnswer when git did not say.
+func (r *Repo) MergeStopped() (bool, error) { return r.gitPathExists("MERGE_HEAD") }
 
 // gitPathExists reports whether name exists in the git directory.
-func (r *Repo) gitPathExists(name string) bool {
-	_, err := os.Stat(r.gitPath(name))
-	return err == nil
+func (r *Repo) gitPathExists(name string) (bool, error) {
+	p := r.gitPath(name)
+	if p == "" {
+		return false, fmt.Errorf("%w about %s", ErrNoAnswer, name)
+	}
+	_, err := os.Stat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // gitPath is the absolute path of name in the git directory; "" if git cannot

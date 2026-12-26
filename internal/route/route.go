@@ -353,9 +353,10 @@ type Router struct {
 	afterCompute func()
 	have         func(repo string) bool
 
-	// SSHHost maps an ssh host alias to the real host name (ssh -G). nil
-	// leaves hosts as written.
-	SSHHost func(host string) string
+	// SSHHost maps an ssh host alias to the real host name (ssh -G), "" when
+	// there is none. An error means that ssh did not answer in time. nil leaves
+	// hosts as written.
+	SSHHost func(host string) (string, error)
 
 	// Resolve gives the remote key of a folder's project directory. Tests
 	// replace it; the default reads the git origin of the directory.
@@ -405,7 +406,7 @@ type Router struct {
 	rootsLate sync.Map     // folders whose root commits git did not give in time
 }
 
-// Timeouts counts the decisions that ended because git ran out of time: such a
+// Timeouts counts the decisions that ended because git or ssh ran out of time: such a
 // folder is denied although no rule denies it.
 func (r *Router) Timeouts() int { return int(r.timeouts.Load()) }
 
@@ -480,13 +481,19 @@ func (r *Router) defaultResolve(folder string) (string, resolution) {
 		return "", resolutionNone
 	case 1:
 		u, ok, late := remoteURLTimed(c[0])
+		var key string
+		if ok && u != "" {
+			real, err := rewriteSSHHost(u, r.SSHHost)
+			late = late || err != nil // the alias alone could match another rule
+			if err == nil {
+				key, ok = NormalizeRemote(real)
+			}
+		}
 		if late {
 			r.timeouts.Add(1)
 		}
-		if ok && u != "" {
-			if k, ok := NormalizeRemote(rewriteSSHHost(u, r.SSHHost)); ok {
-				return k, resolutionOK
-			}
+		if ok && key != "" {
+			return key, resolutionOK
 		}
 		return "", resolutionNone
 	}
