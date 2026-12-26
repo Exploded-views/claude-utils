@@ -2,10 +2,15 @@ package sync
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/MarimerLLC/claude-utils/internal/config"
 )
 
 // awaitFlush receives the next OnFlush result or fails after a generous bound.
@@ -18,6 +23,62 @@ func awaitFlush(t *testing.T, flushes <-chan error, what string) error {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("no flush: %s", what)
 		return nil
+	}
+}
+
+// awaitStart receives the first OnFlush result of a Run just started. A Run that
+// ended before it, as one without a file watcher does, fails with its error.
+func awaitStart(t *testing.T, flushes, done <-chan error) error {
+	t.Helper()
+	flushed, broken := firstFlush(flushes, done, 30*time.Second)
+	if broken != nil {
+		t.Fatal(broken)
+	}
+	return flushed
+}
+
+func firstFlush(flushes, done <-chan error, limit time.Duration) (flushed, broken error) {
+	select {
+	case err := <-flushes:
+		return err, nil
+	case err := <-done:
+		select {
+		case err := <-flushes: // it was there first
+			return err, nil
+		default:
+			return nil, fmt.Errorf("Run ended before its first flush: %v", err)
+		}
+	case <-time.After(limit):
+		return nil, errors.New("no startup flush, and Run goes on")
+	}
+}
+
+func TestFirstFlush_NamesTheErrorOfARunThatEnded(t *testing.T) {
+	loop := &Loop{Cfg: config.Config{SyncDir: t.TempDir()}} // no git repo: Run ends at once
+	flushes, done := make(chan error, 1), make(chan error, 1)
+	loop.OnFlush = func(_ bool, err error) { flushes <- err }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { done <- loop.Run(ctx) }()
+	if _, broken := firstFlush(flushes, done, 30*time.Second); broken == nil || !strings.Contains(broken.Error(), "is not a git repo") {
+		t.Errorf("broken = %v, want Run's own error in it", broken)
+	}
+
+	if _, broken := firstFlush(flushes, done, time.Millisecond); broken == nil || !strings.Contains(broken.Error(), "Run goes on") {
+		t.Errorf("neither a flush nor an end: broken = %v", broken)
+	}
+
+	want := errors.New("the flush failed")
+	for range 20 { // both are there: select picks at random
+		flushes <- want
+		done <- nil
+		if got, broken := firstFlush(flushes, done, 30*time.Second); got != want || broken != nil {
+			t.Fatalf("a flush and an end: got %v, broken %v", got, broken)
+		}
+		select {
+		case <-done:
+		default:
+		}
 	}
 }
 
@@ -41,7 +102,7 @@ func TestLoop_WatcherEventsDispatchDeterministically(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- f.loop.Run(ctx) }()
 
-	awaitFlush(t, flushes, "startup flush") // the watcher is registered before it
+	awaitStart(t, flushes, done) // the watcher is registered before it
 
 	// Unhandled: outside <hash>/memory/, and an ignored dotfile in memory/.
 	if err := os.WriteFile(filepath.Join(f.roots.Claude, "stray.txt"), []byte("x"), 0600); err != nil {

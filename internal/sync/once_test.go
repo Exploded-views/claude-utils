@@ -161,7 +161,7 @@ func TestOnce_UnreviewedRecipientsAreAnErrorAlthoughRunGoesOn(t *testing.T) {
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() { done <- a.loop.Run(ctx) }()
-	if err := awaitFlush(t, flushes, "startup flush"); err != nil {
+	if err := awaitStart(t, flushes, done); err != nil {
 		t.Errorf("Run's first flush = %v, want nil as before", err)
 	}
 	cancel()
@@ -481,7 +481,7 @@ func TestOnce_ServiceReadsAManifestWithHashes(t *testing.T) {
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() { done <- loop.Run(ctx) }()
-	if err := awaitFlush(t, flushes, "startup flush"); err != nil {
+	if err := awaitStart(t, flushes, done); err != nil {
 		t.Errorf("Run's first flush = %v", err)
 	}
 	cancel()

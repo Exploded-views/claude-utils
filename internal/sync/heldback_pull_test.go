@@ -342,7 +342,7 @@ func TestHeldBackPull_TrackedFileDeletedUpstreamDaemon(t *testing.T) {
 	// and must leave the held-back Claude copy as it was, neither deleting nor
 	// rewriting it. No later flush is awaited: the daemon raises none unless a
 	// watched file changes, and a correct cycle changes nothing in the Claude tree.
-	lastErr := awaitFlush(t, flushes, "startup flush")
+	lastErr := awaitStart(t, flushes, done)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
