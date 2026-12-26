@@ -304,8 +304,7 @@ func TestSync_RouteLookupOutOfTimeSyncsNothing(t *testing.T) {
 		t.Error("something was pushed")
 	}
 
-	// The same when the warm-up is given up before git is: the run learns of it
-	// only while it syncs, and must not say synced.
+	// The same however little time the service gives its start-up lookups.
 	prev := warmDeadline
 	t.Cleanup(func() { warmDeadline = prev })
 	warmDeadline = 10 * time.Millisecond

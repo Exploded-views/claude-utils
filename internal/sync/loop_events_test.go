@@ -27,7 +27,7 @@ func awaitFlush(t *testing.T, flushes <-chan error, what string) error {
 }
 
 // awaitStart receives the first OnFlush result of a Run just started. A Run that
-// ended before it, as one without a file watcher does, fails with its error.
+// ended meanwhile, as one without a file watcher does, fails with its error.
 func awaitStart(t *testing.T, flushes, done <-chan error) error {
 	t.Helper()
 	flushed, broken := firstFlush(flushes, done, 30*time.Second)
@@ -41,13 +41,8 @@ func firstFlush(flushes, done <-chan error, limit time.Duration) (flushed, broke
 	select {
 	case err := <-flushes:
 		return err, nil
-	case err := <-done:
-		select {
-		case err := <-flushes: // it was there first
-			return err, nil
-		default:
-			return nil, fmt.Errorf("Run ended before its first flush: %v", err)
-		}
+	case err := <-done: // too early, also with a flush before it
+		return nil, fmt.Errorf("Run ended before the test ended it: %v", err)
 	case <-time.After(limit):
 		return nil, errors.New("no startup flush, and Run goes on")
 	}
@@ -69,15 +64,21 @@ func TestFirstFlush_NamesTheErrorOfARunThatEnded(t *testing.T) {
 	}
 
 	want := errors.New("the flush failed")
-	for range 20 { // both are there: select picks at random
+	for range 20 { // both are there: select picks at random, and takes one only
 		flushes <- want
 		done <- nil
-		if got, broken := firstFlush(flushes, done, 30*time.Second); got != want || broken != nil {
-			t.Fatalf("a flush and an end: got %v, broken %v", got, broken)
+		got, broken := firstFlush(flushes, done, 30*time.Second)
+		if broken == nil && (got != want || len(done) != 1) {
+			t.Fatalf("a flush: got %v, %d end(s) left", got, len(done))
 		}
-		select {
-		case <-done:
-		default:
+		if broken != nil && len(flushes) != 1 {
+			t.Fatal("an end took the flush too")
+		}
+		for len(flushes)+len(done) > 0 {
+			select {
+			case <-flushes:
+			case <-done:
+			}
 		}
 	}
 }
