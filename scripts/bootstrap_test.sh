@@ -1525,6 +1525,16 @@ pjrun
 check "two owners, the unrouted checkout found first: the routed one stays" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
 OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed)"
 check "... and the other one is listed as not synced" outline "$OTHERL"
+# neither is routed any more: the project whose notes the repo holds still comes before the one found first
+pjrun --skip-project app
+pjrun --all-projects
+check "... left out by one run, it comes back with --all-projects" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
+pjrun --skip-project app; pjrun
+check "... and a run without a flag lists it, not the other owner's" \
+  bash -c '! grep -qF "a-other  --project app" <<<"$1" && grep -q "  --project app$" <<<"$1"' _ "$OUT"
+pjrun --project app
+check "... its name brings it back, and the repo does not change hands" \
+  bash -c '[ "$1" = "0|github.com/gitgat/app" ] && ! grep -q "changes from" <<<"$2"' _ "$RC|$(remotes)" "$OUT"
 pjhome fnc19; pjremote app
 handroutes '{"remote":"github.com/example-org/app","repo":"project-app"},{"remote":"github.com/gitgat/app","repo":"project-app"}'
 mkgit "$H/code/a-other" "git@github.com:example-org/app.git"; mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
@@ -1537,6 +1547,7 @@ pjhome fnc20; mkdir -p "$H/ws2"
 pjrun; runboot --host testmac --role personal-dev --workspace "$H/ws2" --own-owner gitgat --yes
 check "a rerun with another workspace folder: the pin of the first one is named as lost, in plan and summary" \
   [ "$RC|$(outcount "  loses its route on this host: code-workspace (folder $(esc "$H/code"))")" = "0|2" ]
+check "... and the next step names --workspace too" grep -q 'run again with the flag that covers it (.*--workspace' <<<"$OUT"
 pjhome fnc21 alpha
 pjrun --project alpha
 runboot --host testmac --role homelab --dry-run
@@ -1552,11 +1563,29 @@ handroutes '{"folder":"-made-by-hand","repo":"project-alpha"}'
 pjrun
 check "a folder rule for another folder lets no checkout in: listed, and the rule is named as lost" \
   [ "$RC|$(routed)|$(outcount "    $H/code/alpha  --project alpha")|$(outcount "  loses its route on this host: alpha")" = "0||2|2" ]
+pjrun --all-projects
+check "... the rule is gone now, but not whose notes the repo holds: --all-projects leaves the checkout out" \
+  [ "$RC|$(remotes)|$(outcount "      (mem-project-alpha holds the notes of folder -made-by-hand; naming this one puts its notes there too)")" = "0||2" ]
 pjhome fnc23 alpha
 handroutes '{"remote":"github.com/old-owner/alpha","aliases":["github.com/GitGat/alpha"],"repo":"project-alpha"}'
 pjrun
 check "an alias in the rule counts as routed, as after a transfer" [ "$RC|$(remotes)" = "0|github.com/gitgat/alpha" ]
-check "... and nothing is said to be lost" bash -c '! grep -q "loses its route" <<<"$1"' _ "$OUT"
+check "... and the old name, which the new rule leaves out, is named as lost" \
+  [ "$(outcount "  loses its route on this host: alpha (github.com/old-owner/alpha)")" -eq 2 ]
+pjhome fnc24 alpha
+handroutes '{"remote":"github.com/gitgat/alpha","aliases":["github.com/gitgat/alpha-old"],"repo":"project-alpha"}'
+pjrun
+check "an alias that the new rule leaves out is named as lost" \
+  [ "$RC|$(remotes)|$(outcount "  loses its route on this host: alpha (alias github.com/gitgat/alpha-old)")" = "0|github.com/gitgat/alpha|2" ]
+pjrun
+mv "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-alpha" "$BASE/fnc24.owner"
+pjrun
+check "a rerun that changes nothing still records whose notes the repo holds, as for a host set up earlier" \
+  bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = github.com/gitgat/alpha ]' _ "$RC" "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-alpha"
+pjhome fnc25
+handroutes '{"folder":"-q","repo":"project-1"},{"folder":"-r","repo":"project-b"}'
+pjrun
+check "two lost routes, one of a project called 1: both are named" [ "$RC|$(outcount "  loses its route on this host: 1, b")" = "0|2" ]
 
 MIXED='{"remote":"github.com/gitgat/app","repo":"project-app"},{"folder":"-made-by-hand","repo":"project-app"}'
 pjhome fnc9; pjremote app; handroutes "$MIXED"
@@ -1587,7 +1616,8 @@ rules_refused() {
 BADN=0
 for body in '{ not json' '{"routes":{}}' '{"routes":["x"]}' '{"routes":null}' '{"routes":[{"repo":1}]}' '{"routes":[{"repo":"project-alpha","remote":null}]}' \
   '{"Routes":[{"remote":"github.com/gitgat/alpha","repo":"project-alpha"}]}' '{"routes":[{"remote":"github.com/gitgat/alpha","Repo":"project-alpha"}]}' \
-  '{"routes":[{"remote":"github.com/gitgat/alpha","aliases":"x","repo":"project-alpha"}]}' '{"routes":[{"repo":"project-alpha"}]}'; do
+  '{"routes":[{"remote":"github.com/gitgat/alpha","aliases":"x","repo":"project-alpha"}]}' '{"routes":[{"repo":"project-alpha"}]}' \
+  '{"routes":[{"folder":"-x","aliases":["github.com/gitgat/alpha"],"repo":"project-alpha"}]}'; do
   BADN=$((BADN + 1))
   pjhome "fnc-bad$BADN" alpha
   mkdir -p "$H/.config/claude-memsync"; printf '%s\n' "$body" >"$H/.config/claude-memsync/routes.json"
