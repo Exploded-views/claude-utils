@@ -1482,31 +1482,38 @@ routed_here() {
 }
 
 # repo_holder <key> <remote> <path>: whose notes that memory repo holds as far as this host knows, when it
-# is not this checkout: from the rules, else from the record an earlier run left (a rule may be gone by now), else
-# from the mark that the repo was set up here.
+# is not this checkout: from a remote rule, else from the record an earlier run left (the rule may be gone by
+# now), else from the mark that the repo was set up here. A folder or path rule beats only a record of that kind.
 repo_holder() {
-  local k t v bare="" st
+  local k t v bare="" st rec=""
   while IFS='|' read -r k t v; do
     [ "$k" = "$1" ] || continue
     if [ "$t" = remote ]; then printf '%s' "$v"; return 0; fi
     [ -n "$bare" ] || bare="$t $v"
   done <<<"$ROUTED"
-  if [ -n "$bare" ]; then printf '%s' "$bare"; return 0; fi
   st="$(g_state "$STATE/$HOST.owner.$1")" || die "cannot tell whether the record $STATE/$HOST.owner.$1 exists; refusing"
   if [ "$st" != ABSENT ]; then
-    v="$(cat "$STATE/$HOST.owner.$1")" || die "cannot read the record $STATE/$HOST.owner.$1; refusing"
-    case "$v" in "$2" | "folder $(esc_folder "$3")" | "path $(rule_path "$3")") return 0 ;; esac
-    printf '%s' "${v:-an earlier project of that name}"; return 0
+    rec="$(cat "$STATE/$HOST.owner.$1")" || die "cannot read the record $STATE/$HOST.owner.$1; refusing"
+  fi
+  if [ -n "$bare" ]; then
+    case "$rec" in "" | "folder "* | "path "*) printf '%s' "$bare"; return 0 ;; esac
+  fi
+  if [ "$st" != ABSENT ]; then
+    while IFS= read -r v; do   # one line for each name the repo's project had
+      case "$v" in "$2" | "folder $(esc_folder "$3")" | "path $(rule_path "$3")") return 0 ;; esac
+    done <<<"$rec"
+    rec="${rec%%$'\n'*}"
+    printf '%s' "${rec:-an earlier project of that name}"; return 0
   fi
   st="$(g_state "$STATE/$HOST.init.$1")" || die "cannot tell whether the mark init.$1 exists in $STATE; refusing"
   [ "$st" = ABSENT ] || printf 'an earlier project of that name'
 }
 
 # record_holders: before routes.json is replaced, keep whose notes each project repo holds: a later run
-# may find no rule for it any more. A folder or path rule says less than a remote: it never replaces a record.
+# may find no rule for it any more. For a repo the plan leaves out: each remote and alias. A folder or path rule says less than a remote: it never replaces a record.
 record_holders() {
   [ "$DRY_RUN" -eq 0 ] || return 0
-  local t v k seen=" " bare="" st
+  local t v k seen=" " begun=" " bare="" st
   mkdir_p "$STATE"
   while IFS='|' read -r t v k; do
     [ "$t" = remote ] || continue
@@ -1516,13 +1523,15 @@ record_holders() {
     case "$k" in project-*) ;; *) continue ;; esac
     case "$k" in */*) continue ;; esac
     case "$t" in
-      remote) ;;
+      remote | alias) ;;
       folder | path) bare="$bare$k|$t $v
 "; continue ;;
-      *) continue ;;
     esac
     case "$seen" in *" $k "*) continue ;; esac
-    printf '%s\n' "$v" >"$STATE/$HOST.owner.$k"; seen="$seen$k "
+    case "$begun" in
+      *" $k "*) printf '%s\n' "$v" >>"$STATE/$HOST.owner.$k" ;;
+      *) printf '%s\n' "$v" >"$STATE/$HOST.owner.$k"; begun="$begun$k " ;;
+    esac
   done <<<"$ROUTED"
   while IFS='|' read -r k v; do
     [ -n "$k" ] || continue
@@ -1558,7 +1567,7 @@ say_not_chosen() {
 }
 
 same_name() { # path repo: a checkout that another owner's of the same name keeps out
-  NOT_SYNCED="${NOT_SYNCED}  $1: not synced (there is one memory repo per repo name, and another owner's $2 is the one listed)
+  NOT_SYNCED="${NOT_SYNCED}  $1: not synced (there is one memory repo per repo name, and another owner's $2 is the one listed; to take this one instead, leave that owner out with --keep-out-owner, or give this one a rule in routes.json)
 "
 }
 
