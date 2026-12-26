@@ -41,6 +41,20 @@ bad()     { FAIL=$((FAIL + 1)); printf 'FAIL    %s\n' "$1"; }
 pending() { PENDING=$((PENDING + 1)); printf 'PENDING %s\n' "$1"; }
 check()   { if "${@:2}"; then ok "$1"; else bad "$1"; fi; }
 
+# A service in the foreground for so many seconds. Stopped by timeout it leaves
+# exit status 124; any other one means that it ended by itself.
+service_run() { # seconds logfile command...
+  SVC_LOG="$2" SVC_RC=0 SVC_FAIL="$FAIL"
+  timeout "$1" "${@:3}" >"$2" 2>&1 || SVC_RC=$?
+}
+# After the checks of that service: its exit status and last lines, if it ended
+# by itself or one of the checks failed.
+service_words() {
+  if [ "$SVC_RC" -eq 124 ] && [ "$FAIL" -eq "$SVC_FAIL" ]; then return 0; fi
+  echo "the service's exit status: $SVC_RC (124: it ran until the test stopped it); its last lines:"
+  tail -n 20 "$SVC_LOG" | sed 's/^/    /'
+}
+
 # --- the real binary ---------------------------------------------------------
 REAL="$BASE/real"; mkdir -p "$REAL"
 if [ -n "${MEMSYNC_BIN:-}" ] && [ -n "${MEMMERGE_BIN:-}" ]; then
@@ -2079,11 +2093,12 @@ done
 # it lands on origin as hybrid ciphertext that decrypts back.
 echo "--- rekey-pq --all: the restarted daemon syncs a new note as hybrid ciphertext"
 printf 'written after the rekey\n' >"$RKC/-p1/memory/after-rekey.md"
-HOME="$H" GIT_CONFIG_NOSYSTEM=1 timeout 25 "$REAL/claude-memsync" run -config "$H/.claudesync.d/alpha/config.json" -skip-quiet-window >"$BASE/rk-run.log" 2>&1 || true
+HOME="$H" GIT_CONFIG_NOSYSTEM=1 service_run 25 "$BASE/rk-run.log" "$REAL/claude-memsync" run -config "$H/.claudesync.d/alpha/config.json" -skip-quiet-window
 RKN="projects/-p1/memory/after-rekey.md"
 check "rekey: the new note reached origin" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file -e main:$RKN"
 check "rekey: ... as hybrid-only ciphertext" bash -c "b=\$(git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN | head -c 600); printf '%s' \"\$b\" | grep -aq -- '-> mlkem768x25519' && ! printf '%s' \"\$b\" | grep -aq -- '-> X25519'"
 check "rekey: ... which decrypts to the note" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN >'$BASE/rk-new.blob' && [ \"\$(cd '$H/.claudesync.d/alpha' && HOME='$H' '$REAL/claude-memsync' age-textconv '$BASE/rk-new.blob')\" = 'written after the rekey' ]"
+service_words
 check "rekey: the notes read back byte for byte" bash -c "diff <(cat '$RKC/-p1/memory/two.md') '$H/.claudesync.d/alpha/projects/-p1/memory/two.md'"
 
 # An upgrade: a second build is bootstrapped over the first and the daemon
@@ -2133,9 +2148,10 @@ else
   check "upgrade: second bootstrap exits 0" [ "$RC" -eq 0 ]
   check "upgrade: status warns that the filters run the old build" bash -c "printf '%s' \"\$1\" | grep -q 'harness-A'" _ "$OUT"
   # The daemon's start-up refresh (a foreground run, stopped once it is up).
-  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" timeout 10 "$UPD/realB/claude-memsync" run --skip-quiet-window >"$UPD/run.log" 2>&1 || true
+  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" service_run 10 "$UPD/run.log" "$UPD/realB/claude-memsync" run --skip-quiet-window
   check "upgrade: the restarted daemon repoints the filter at build B" bash -c "git -C '$SYNC' config --get filter.memage.process | grep -q '$UPD/realB/claude-memsync'"
   check "upgrade: the merge drivers follow" bash -c "git -C '$SYNC' config --get merge.memtext.driver | grep -q '$UPD/realB/claude-memmerge'"
+  service_words
   # After the upgrade a commit and a sync must work end to end through the new
   # build's filter, against recipients that carry "# host:" labels.
   check "upgrade: the recipients file carries a host label" bash -c "grep -q '# host:testhost' '$SYNC/.age-recipients'"
@@ -2149,13 +2165,14 @@ else
   FOLD="$(printf '%s' "$H" | sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$H/.claude/projects/$FOLD/memory"
   printf 'synced by the upgraded daemon\n' >"$H/.claude/projects/$FOLD/memory/daemon.md"
-  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" timeout 25 "$UPD/realB/claude-memsync" run --skip-quiet-window >"$UPD/run2.log" 2>&1 || true
+  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" service_run 25 "$UPD/run2.log" "$UPD/realB/claude-memsync" run --skip-quiet-window
   check "upgrade: the daemon on build B syncs a new note to the remote as ciphertext" bash -c "
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file -e main:projects/$FOLD/memory/daemon.md &&
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file blob main:projects/$FOLD/memory/daemon.md | head -c 40 | grep -aq 'age-encryption.org'"
   check "upgrade: ... which decrypts back to the note" bash -c "
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file blob main:projects/$FOLD/memory/daemon.md >'$UPD/daemon.blob' &&
     [ \"\$(cd '$SYNC' && '$UPD/realB/claude-memsync' age-textconv '$UPD/daemon.blob')\" = 'synced by the upgraded daemon' ]"
+  service_words
   unset HROOT REAL_RUN
 fi
 
