@@ -254,7 +254,8 @@ STEPS
 script refuses to run without them. The recovery recipient must be the
 hybrid (`age1pq1...`) public key of the recovery identity you hold.
 `--own-owner <github-user>` names your personal GitHub account so its checkouts
-get project repos; the only owner counted as yours by default is `--org`.
+count as yours; name the ones that get a project repo in `PROJECTS`. The only
+owner counted as yours by default is `--org`.
 
 **Keep-out lists are optional.** `--keep-out-owner` and `--keep-out-term` are
 repeatable, and both may be left out. An owner makes a discovered checkout whose

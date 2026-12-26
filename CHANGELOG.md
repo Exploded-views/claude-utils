@@ -8,7 +8,7 @@ fork are upstream's own releases.
 
 ## Unreleased
 
-- **Bootstrap no longer takes every checkout it finds**: with `--role personal-dev`, `scripts/bootstrap.sh` gives a found own checkout a `mem-project-*` repo only when `--project` names it, this host's `routes.json` already routes it, or the new `--all-projects` flag is given; `--skip-project` wins over all three. The others are listed with the flag that adds them, and a project that loses its route on this host is named in the plan and the summary. A `routes.json` that cannot be read ends the run and is left as it is. **Behaviour change:** a host that is set up keeps its projects; a new host names them or passes `--all-projects`. *Fork-only.*
+- **Bootstrap no longer takes every checkout it finds**: with `--role personal-dev`, `scripts/bootstrap.sh` gives a found own checkout a `mem-project-*` repo only when `--project` names it, this host's `routes.json` already routes it, or the new `--all-projects` flag is given; `--skip-project` wins over all three. The others are listed with the flag that adds them, and a project route that this host loses is named in the plan and the summary. Another owner's checkout of the same name gets into a memory repo that this host already uses only when `--project` names it. A `routes.json` that cannot be read ends the run and is left as it is. **Behaviour change:** a host that is set up keeps its projects; a new host names them or passes `--all-projects`. *Fork-only.*
 
 ## v0.5.0-ev.3 (2026-12-24)
 
