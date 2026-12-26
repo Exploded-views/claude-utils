@@ -20,7 +20,7 @@ func TestSSHLookupOutOfTimeIsNoAnswer(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	r := New(fileOf(Rule{Remote: "github.com/o/*", Repo: "right"}, Rule{Remote: "work/o/*", Repo: "wrong"}),
+	r := New(fileOf(Rule{Remote: "github.com/o/*", Repo: "projects"}, Rule{Remote: "work/o/*", Repo: "client-a"}),
 		func(string) bool { return true })
 	r.Logf = func(string, ...any) {}
 	if got := r.Decide(escape(d)); got.Repo != "" {
