@@ -516,36 +516,42 @@ func (r *Repo) MergeStopped() (bool, error) { return r.gitPathExists("MERGE_HEAD
 
 // gitPathExists reports whether name exists in the git directory.
 func (r *Repo) gitPathExists(name string) (bool, error) {
-	p := r.gitPath(name)
-	if p == "" {
-		return false, fmt.Errorf("%w about %s", ErrNoAnswer, name)
+	p, err := r.GitPath(name)
+	if err != nil {
+		return false, err
 	}
-	_, err := os.Stat(p)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Stat(p); errors.Is(err, os.ErrNotExist) {
 		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("%w about %s: %w", ErrNoAnswer, name, err)
 	}
-	return err == nil, err
+	return true, nil
 }
 
-// gitPath is the absolute path of name in the git directory; "" if git cannot
-// say.
-func (r *Repo) gitPath(name string) string {
+// GitPath is the absolute path of name in the git directory, or an ErrNoAnswer.
+func (r *Repo) GitPath(name string) (string, error) {
 	out, err := r.Run("rev-parse", "--git-path", name)
 	p := strings.TrimSpace(out)
-	if err != nil || p == "" {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("%w about %s: %w", ErrNoAnswer, name, err)
+	}
+	if p == "" {
+		return "", fmt.Errorf("%w about %s", ErrNoAnswer, name)
 	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(r.Dir, p) // relative to the -C directory
 	}
-	return p
+	return p, nil
 }
 
 // HeadDetached reports whether HEAD is not on a branch, as in the middle of a
 // rebase or after checking out a commit.
-func (r *Repo) HeadDetached() bool {
+func (r *Repo) HeadDetached() (bool, error) {
 	_, err := r.Run("symbolic-ref", "-q", "HEAD")
-	return err != nil
+	if ExitCode(err) < 0 {
+		return false, fmt.Errorf("%w about the branch: %w", ErrNoAnswer, err)
+	}
+	return err != nil, nil
 }
 
 // HasUnmerged reports whether the index holds unmerged (conflicted) entries.

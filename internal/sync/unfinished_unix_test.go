@@ -365,3 +365,47 @@ func TestFinishParked_TheBranchLostItsCommit(t *testing.T) {
 		t.Error("the park is gone")
 	}
 }
+
+// While it lasts the log and `status` say so, and the edits wait. The next cycle
+// that edits start shares them, without waiting for the pull tick.
+func TestUnfinishedCycle_IsShownAndTheNextEditEndsIt(t *testing.T) {
+	f := newPullFixture(t, map[string]string{"note.md": "shared\n"})
+	logs := captureLog(t)
+	f.loop.pullTick(f.repo, f.roots)
+	if _, ok := UnfinishedSince(f.repo.Dir); ok || f.loop.unfinished {
+		t.Fatal("unfinished after a good cycle")
+	}
+	f.peerPush("note.md", "from the peer\n")
+
+	working := gitKilledAfterPull(t)
+	f.loop.pullTick(f.repo, f.roots)
+	since, ok := UnfinishedSince(f.repo.Dir)
+	if !ok || since.IsZero() {
+		t.Errorf("status does not know: %v %v", since, ok)
+	}
+	for range 2 {
+		logs.Reset()
+		f.write("note.md", "mine\n")
+		f.event("note.md")
+		f.loop.localTick(f.repo, f.roots)
+		if n := strings.Count(logs.String(), "are not shared"); n != 1 {
+			t.Errorf("want one line per cycle, got %d:\n%s", n, logs)
+		}
+	}
+	if again, _ := UnfinishedSince(f.repo.Dir); !again.Equal(since) {
+		t.Errorf("the time moved: %v -> %v", since, again)
+	}
+	if got, _ := f.workFile("projects/p1/memory/note.md"); got != "from the peer\n" {
+		t.Errorf("the mirror holds %q", got)
+	}
+	working()
+
+	f.write("note.md", "mine again\n")
+	f.event("note.md")
+	f.loop.localTick(f.repo, f.roots)
+	f.wantKept("note.md", "from the peer\n")
+	f.wantBoth("note.md", "mine again\n")
+	if _, ok := UnfinishedSince(f.repo.Dir); ok || f.loop.unfinished {
+		t.Error("still unfinished after a good cycle")
+	}
+}

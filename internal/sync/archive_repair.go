@@ -91,7 +91,10 @@ func repairEditedArchives(repo *gitwt.Repo, cfg config.Config, pre, post string)
 		if _, _, ok := archiveNameHash(parts[3]); !ok {
 			continue
 		}
-		cur, ok := blobAt(repo, post, p)
+		cur, ok, err := blobAt(repo, post, p)
+		if err != nil {
+			return 0, err
+		}
 		if ok && !archiveBytesMatch(parts[3], cur) {
 			bad = append(bad, p)
 		}
@@ -104,14 +107,22 @@ func repairEditedArchives(repo *gitwt.Repo, cfg config.Config, pre, post string)
 		parts := strings.Split(p, "/")
 		date, folder, name := parts[1], parts[2], parts[3]
 		orig, prefix, _ := archiveNameHash(name)
-		edited, _ := blobAt(repo, post, p)
+		edited, _, err := blobAt(repo, post, p)
+		if err != nil {
+			return 0, err
+		}
 
-		original, ok := findOriginal(repo, post, p, folder, orig, prefix)
+		original, ok, err := findOriginal(repo, post, p, folder, orig, prefix)
+		if err != nil {
+			return 0, err
+		}
 		if !ok {
 			return 0, fmt.Errorf("an archived note was edited and its original text cannot be found")
 		}
 		live := path.Join("projects", folder, "memory", orig)
-		if cur, exists := blobAt(repo, post, live); exists && string(cur) != string(edited) {
+		if cur, exists, err := blobAt(repo, post, live); err != nil {
+			return 0, err
+		} else if exists && string(cur) != string(edited) {
 			ext := path.Ext(orig)
 			live = path.Join("projects", folder, "memory",
 				strings.TrimSuffix(orig, ext)+".conflict-"+fullHash(edited)[:8]+ext)
@@ -185,17 +196,19 @@ func writeRepoPath(repo *gitwt.Repo, rel string, b []byte) error {
 // findOriginal looks for the bytes an archive copy is named for: in the history
 // of the copy itself (an earlier version of it, before an edit merged in) and of
 // the note's live path (the archived text was its last), newest first.
-func findOriginal(repo *gitwt.Repo, rev, archived, folder, orig, prefix string) ([]byte, bool) {
+func findOriginal(repo *gitwt.Repo, rev, archived, folder, orig, prefix string) ([]byte, bool, error) {
 	for _, p := range []string{archived, path.Join("projects", folder, "memory", orig)} {
 		revs, err := repo.Run("rev-list", rev, "--", gitwt.Literal(p))
 		if err != nil {
 			continue
 		}
 		for _, c := range strings.Fields(revs) {
-			if b, ok := blobAt(repo, c, p); ok && strings.HasPrefix(fullHash(b), prefix) {
-				return b, true
+			if b, ok, err := blobAt(repo, c, p); err != nil {
+				return nil, false, err
+			} else if ok && strings.HasPrefix(fullHash(b), prefix) {
+				return b, true, nil
 			}
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }

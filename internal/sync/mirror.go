@@ -211,7 +211,7 @@ func Reconcile(r Roots, manifest *Manifest) (SyncReport, error) {
 
 			case !cExists && mExists:
 				// Not in manifest → new from another PC.
-				err := replaceNote(r, hash, name, func() noteText { return noteText{} }, noteText{true, mBytes})
+				err := replaceNote(r, hash, name, func() (noteText, error) { return noteText{}, nil }, noteText{true, mBytes})
 				if errors.Is(err, errNoteChanged) {
 					r.note(err)
 					continue // written here just now: the next Reconcile compares it

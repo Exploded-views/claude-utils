@@ -178,7 +178,9 @@ waits until you stop the run). If git is killed while it writes, it can leave
 `.git/index.lock` in the sync folder, and every later run fails and names that
 file: delete it once no git runs there. The next run puts the rest in order: it
 aborts a rebase the kill left stopped, with the local commits kept, and puts
-back the notes that were set aside for the pull.
+back the notes that were set aside for the pull. (If the run itself was killed
+while git checked out the files, the rebase can pass for one of yours: then the
+next run names the command that gives it up.)
 
 The folders are routed before the first repo is synced. If git or `ssh` runs
 out of time there, the run's repos fail, so that no pull overtakes a folder
@@ -457,6 +459,17 @@ In practice:
   entries exist. Your local commits are kept.
 - The denylist file itself is never parked.
 
+### When a cycle cannot finish
+
+A cycle that gets no answer from git (killed, or not started) or cannot put an
+earlier one in order ends where it stands. The mirror may then hold the only
+checked-out copy of a peer's text, so notes you write meanwhile stay in
+`~/.claude` and are not shared. The log says so in every cycle, with the reason,
+and `claude-memsync status` shows `syncing cannot finish` and since when. The
+next cycle that can compares the two trees first, also after a restart: your
+notes are shared, and a peer's text for the same note is kept as
+`.from-remote-*`.
+
 ### Recovering parked files
 
 Nothing is deleted when a park is set aside. Look in
@@ -532,7 +545,9 @@ purged secret, say) are not replayed and pushed back. Ref logging is switched
 on for these two commands whatever your global git config says. If the daemon
 ever fails to recognise its own rebase, it errs the safe way: it leaves the
 rebase alone and pauses as described below, and `rebase --abort` gets you out.
-A stopped rebase is the daemon's only if the newest rebase start in that reflog (`git -C ~/.claudesync reflog`) carries the
+A stopped rebase is the daemon's if git was killed in it and the daemon left its
+nonce in git's `rebase-merge` directory, which goes when the rebase goes.
+Otherwise it is the daemon's only if the newest rebase start in that reflog (`git -C ~/.claudesync reflog`) carries the
 marker's nonce. With no marker, or with a nonce that is not the newest start, it
 is yours, whatever the timing: that holds for a marker a kill left behind, and
 for a rebase you start during the daemon's fetch or after it. A merge is always
@@ -1091,6 +1106,7 @@ claude-memsync log check decisions.md
     ├── .state/manifest.json              # per-PC delete-detection state
     ├── .state/synced-head                # per-PC, last commit copied into ~/.claude
     ├── .state/paused                     # per-PC, present while syncing waits for a hand-resolved rebase/merge
+    ├── .state/unfinished                 # per-PC, present while no cycle can finish
     ├── .state/pull-running               # per-PC, nonce around the daemon's own pull
     ├── .state/hook-markers/<session>     # per-PC, `changes --hook` baselines
     ├── .state/parked.json, parked/       # per-PC, only during an unfinished park

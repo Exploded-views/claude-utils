@@ -512,7 +512,7 @@ func SetGitTimeoutForTest(d time.Duration) (restore func()) {
 	return func() { gitTimeout = prev }
 }
 
-// errGitTimeout is what a call that ran out of time returns: not an exit
+// errGitTimeout is what a call that ran out of time or was killed returns: not an exit
 // status, so it never reads as "git said no".
 var errGitTimeout = errors.New("git timed out")
 
@@ -528,7 +528,7 @@ func gitOut(dir string, args ...string) (string, error) {
 	var out bytes.Buffer
 	c.Stdout = &out
 	err := proc.Run(c)
-	if err != nil && ctx.Err() != nil {
+	if err != nil && (ctx.Err() != nil || gitwt.ExitCode(err) < 0) {
 		err = errGitTimeout
 	}
 	return strings.TrimSpace(out.String()), err
@@ -536,7 +536,7 @@ func gitOut(dir string, args ...string) (string, error) {
 
 // sshHostname asks ssh which real host an alias stands for (ssh -G reads the
 // user's ssh config and does not connect). "" when it cannot say, and an error
-// when it was not given the time to.
+// when it was not given the time to, or was killed.
 func sshHostname(host string) (string, error) {
 	if host == "" || strings.HasPrefix(host, "-") {
 		return "", nil // would be read as an ssh option
@@ -548,7 +548,8 @@ func sshHostname(host string) (string, error) {
 	var out bytes.Buffer
 	c.Stdout = &out
 	if err := proc.Run(c); err != nil {
-		if ctx.Err() != nil || proc.Stopped() {
+		var ee *exec.ExitError
+		if ctx.Err() != nil || proc.Stopped() || errors.As(err, &ee) && ee.ExitCode() < 0 {
 			return "", errors.New("ssh did not answer in time")
 		}
 		return "", nil

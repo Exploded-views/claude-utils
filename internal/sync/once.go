@@ -122,9 +122,9 @@ func (l *Loop) recordHashes(roots Roots) {
 }
 
 // keepVanished keeps in m the entries of the stored manifest whose note left
-// the Claude tree while Once ran and is still in the mirror. Forgetting one
+// the Claude tree since it was written and is still in the mirror. Forgetting one
 // would bring the note back with the next run; the service has its watcher for
-// this.
+// this, except while a cycle is unfinished.
 func (l *Loop) keepVanished(m *Manifest, roots Roots) {
 	old, err := LoadManifest(l.Cfg.SyncDir)
 	if err != nil {
