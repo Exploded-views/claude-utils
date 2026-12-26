@@ -82,24 +82,24 @@ func TestSync_KillDuringThePushKeepsThePeersText(t *testing.T) {
 	}
 }
 
-func TestSync_KillDuringTheRebaseIsUndoneByTheNextRun(t *testing.T) {
-	cfg, bare := singleSyncHost(t)
-	pushToBare(t, bare, map[string]string{"projects/p1/memory/slow.md": "shared\n"})
-	wantSynced(t, "memory", "--once")
-
-	// A merge driver that waits, 20 seconds at most, then keeps both texts.
+// slowNote makes git run a program for slow.md in the sync repo: the setting
+// key names it, with args. It waits, 20 seconds at most, then runs last. next
+// is what a user does after the kill, and lets the program go.
+func slowNote(t *testing.T, cfg config.Config, key, args, attr, last string) (reached string, next func()) {
+	t.Helper()
 	tmp := t.TempDir()
-	reached, release := filepath.Join(tmp, "reached"), filepath.Join(tmp, "release")
-	driver := filepath.Join(tmp, "driver")
+	release := filepath.Join(tmp, "release")
+	reached = filepath.Join(tmp, "reached")
+	program := filepath.Join(tmp, "program")
 	script := "#!/bin/sh\n" +
 		"echo \"$$ x\" > '" + reached + ".tmp' && mv '" + reached + ".tmp' '" + reached + "'\n" +
 		"i=0\nwhile [ ! -f '" + release + "' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\n" +
-		"cat \"$3\" >> \"$2\"\n"
-	if err := os.WriteFile(driver, []byte(script), 0o700); err != nil {
+		last + "\n"
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
-	if _, err := gitwt.New(cfg.SyncDir).Run("config", "merge.slow.driver", "'"+driver+"' %O %A %B"); err != nil {
+	if _, err := gitwt.New(cfg.SyncDir).Run("config", key, "'"+program+"'"+args); err != nil {
 		t.Fatal(err)
 	}
 	info := filepath.Join(cfg.SyncDir, ".git", "info")
@@ -110,28 +110,65 @@ func TestSync_KillDuringTheRebaseIsUndoneByTheNextRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, werr := attrs.WriteString("slow.md merge=slow\n")
+	_, werr := attrs.WriteString("slow.md " + attr + "\n")
 	if err := attrs.Close(); err != nil || werr != nil {
 		t.Fatal(err, werr)
 	}
+	return reached, func() {
+		t.Helper()
+		// What the docs tell the user to do about a git killed while it wrote.
+		if err := os.Remove(filepath.Join(cfg.SyncDir, ".git", "index.lock")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
+func TestSync_KillDuringTheRebaseIsUndoneByTheNextRun(t *testing.T) {
+	cfg, bare := singleSyncHost(t)
+	pushToBare(t, bare, map[string]string{"projects/p1/memory/slow.md": "shared\n"})
+	wantSynced(t, "memory", "--once")
+
+	// A merge driver that keeps both texts.
+	reached, next := slowNote(t, cfg, "merge.slow.driver", " %O %A %B", "merge=slow", "cat \"$3\" >> \"$2\"")
 	syncNote(t, cfg, "p1", "slow.md", "mine\n")
 	pushToBare(t, bare, map[string]string{"projects/p1/memory/slow.md": "from the peer\n"})
 	if code, out := syncOnce(t, "--once", "--timeout", "5s"); code != 1 || !strings.Contains(out, "time limit") {
 		t.Fatalf("exit %d, stdout %q", code, out)
 	}
 	hookGone(t, reached)
-
-	// What the docs tell the user to do about a git killed while it wrote.
-	if err := os.Remove(filepath.Join(cfg.SyncDir, ".git", "index.lock")); err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	next()
 	wantSynced(t, "memory", "--once")
 	if got := bareNote(t, bare, "p1", "slow.md"); got != "from the peer\nmine\n" {
 		t.Errorf("the note on the remote = %q", got)
+	}
+}
+
+// Git writes the start of a rebase into the reflog only after it has checked out
+// the files. In an encrypted repo that is where most of the time goes.
+func TestSync_KillDuringTheCheckoutIsUndoneByTheNextRun(t *testing.T) {
+	cfg, bare := singleSyncHost(t)
+	pushToBare(t, bare, map[string]string{"projects/p1/memory/slow.md": "shared\n"})
+	wantSynced(t, "memory", "--once")
+
+	reached, next := slowNote(t, cfg, "filter.slow.smudge", "", "filter=slow", "cat")
+	pushToBare(t, bare, map[string]string{"projects/p1/memory/slow.md": "from the peer\n"})
+	if code, out := syncOnce(t, "--once", "--timeout", "5s"); code != 1 || !strings.Contains(out, "time limit") {
+		t.Fatalf("exit %d, stdout %q", code, out)
+	}
+	hookGone(t, reached)
+	if on, err := gitwt.New(cfg.SyncDir).RebaseStopped(); !on || err != nil {
+		t.Fatalf("no rebase is stopped: %v", err)
+	}
+	next()
+	wantSynced(t, "memory", "--once")
+	if got := bareNote(t, bare, "p1", "slow.md"); got != "from the peer\n" {
+		t.Errorf("the note on the remote = %q", got)
+	}
+	if got := claudeNote(t, cfg, "p1", "slow.md"); got != "from the peer\n" {
+		t.Errorf("the note here = %q", got)
 	}
 }
 
@@ -255,4 +292,40 @@ func TestSync_PrivateOnlyCheckAfterASignalRecordsNoHold(t *testing.T) {
 	if fileExists(loopFailedPath(b.SyncDir)) {
 		t.Error("the repo is held")
 	}
+}
+
+// After a signal the run does not wait for the lookups, but it ends them.
+func TestSync_LookupsEndWithTheRun(t *testing.T) {
+	cfg, _, folder, _ := remoteRoutedHost(t)
+	syncNote(t, cfg, folder, "note.md", "first\n")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	reached := filepath.Join(bin, "reached")
+	fake := "#!/bin/sh\ncase \" $* \" in *' get-url '*) echo \"$$ x\" >'" + reached + ".tmp'; mv '" + reached + ".tmp' '" + reached + "'; exec sleep 5;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	old := notifySignals
+	t.Cleanup(func() { notifySignals = old })
+	sig := make(chan os.Signal, 1)
+	notifySignals = func() (<-chan os.Signal, func()) { return sig, func() {} }
+	go func() {
+		for i := 0; i < 400 && !fileExists(reached); i++ {
+			time.Sleep(25 * time.Millisecond)
+		}
+		sig <- syscall.SIGINT
+	}()
+	if code, out := syncOnce(t, "--once", "--repo", "b"); code != 1 {
+		t.Fatalf("exit %d, stdout %q", code, out)
+	}
+	pid, _ := readHook(reached)
+	if pid <= 0 {
+		t.Fatal("no lookup ran: the test proves nothing")
+	}
+	waitUntil(t, "the lookup to be gone", 2*time.Second, func() bool { return syscall.Kill(pid, 0) != nil })
 }
