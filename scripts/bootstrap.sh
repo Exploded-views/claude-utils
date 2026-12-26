@@ -1410,9 +1410,9 @@ half_made_aside() {
 esc_folder() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
 
 
-# routed_rules <routes.json>: one line "<n>|<repo key>|<kind>|<pattern>" for each rule that names a repo
-# (kind: remote, lowercased, folder or path), and one more for each alias of rule n. Exit 1 when it is
-# not a plain file that can be read and parsed into that shape. Nothing of the file is printed on failure.
+# routed_rules <routes.json>: one line "<repo key>|<kind>|<pattern>" for each rule that names a repo
+# (kind: remote, lowercased, folder or path), then one for each of its aliases (kind: alias). Exit 1 when it
+# is not a plain file that can be read and parsed into that shape. Nothing of the file is printed on failure.
 routed_rules() {
   python3 -I -c 'import json, os, stat, sys
 NAMES = ("routes", "repo", "remote", "folder", "path", "aliases")
@@ -1430,20 +1430,22 @@ try:
     if not isinstance(rules, list):
         raise ValueError
     out = []
-    for n, r in enumerate(rules):
+    for r in rules:
         aliases = exact(r).get("aliases", [])
-        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+        if not isinstance(aliases, list) or not all(isinstance(a, str) and a for a in aliases):
             raise ValueError
         if not all(isinstance(r.get(k, ""), str) for k in ("repo", "remote", "folder", "path")):
             raise ValueError
         if not r.get("repo"):
             continue
         kinds = [k for k in ("remote", "folder", "path") if r.get(k)]
-        if len(kinds) != 1:
+        if len(kinds) != 1 or (aliases and kinds != ["remote"]):
             raise ValueError
-        for v in [r[kinds[0]]] + aliases:
-            v = clean(v.lower() if kinds[0] == "remote" else v)
-            out.append("%d|%s|%s|%s" % (n, clean(r["repo"]), kinds[0], v))
+        for kind, v in [(kinds[0], r[kinds[0]])] + [("alias", a) for a in aliases]:
+            if kind == "path" and v.startswith("~/"):
+                v = os.path.expanduser(v)
+            v = clean(v.lower() if kind in ("remote", "alias") else v)
+            out.append("%s|%s|%s" % (clean(r["repo"]), kind, v))
     print("\n".join(out))
 except Exception:
     sys.exit(1)' "$1"
@@ -1460,29 +1462,31 @@ load_routes() {
   esac
 }
 
+rule_path() { printf '%s' "${1//[ |]/?}"; }   # a path as routed_rules prints it
+
 # routed_here <key> <remote> <path>: does this host route this very checkout? Once any rule for the key
 # names a remote, that says whose repo it is, and only that remote (or an alias) counts. A folder or path
 # rule counts only for the folder it names. Another owner's repo of the same name must not slip in.
 routed_here() {
   local k t v named=0 bare=0 esc
   esc="$(esc_folder "$3")"
-  while IFS='|' read -r _ k t v; do
+  while IFS='|' read -r k t v; do
     [ "$k" = "$1" ] || continue
     case "$t" in
-      remote) named=1; [ "$v" != "$2" ] || return 0 ;;
+      remote | alias) named=1; [ "$v" != "$2" ] || return 0 ;;
       folder) [ "$v" != "$esc" ] || bare=1 ;;
-      path) [ "$v" != "$3" ] || bare=1 ;;
+      path) [ "$v" != "$(rule_path "$3")" ] || bare=1 ;;
     esac
   done <<<"$ROUTED"
   [ "$named" -eq 0 ] && [ "$bare" -eq 1 ]
 }
 
-# repo_holder <key> <remote>: whose notes that memory repo holds as far as this host knows, when it is not
-# <remote>: from the rules, else from the record an earlier run left (a rule may be gone by now), else
+# repo_holder <key> <remote> <path>: whose notes that memory repo holds as far as this host knows, when it
+# is not this checkout: from the rules, else from the record an earlier run left (a rule may be gone by now), else
 # from the mark that the repo was set up here.
 repo_holder() {
   local k t v bare="" st
-  while IFS='|' read -r _ k t v; do
+  while IFS='|' read -r k t v; do
     [ "$k" = "$1" ] || continue
     if [ "$t" = remote ]; then printf '%s' "$v"; return 0; fi
     [ -n "$bare" ] || bare="$t $v"
@@ -1491,50 +1495,56 @@ repo_holder() {
   st="$(g_state "$STATE/$HOST.owner.$1")" || die "cannot tell whether the record $STATE/$HOST.owner.$1 exists; refusing"
   if [ "$st" != ABSENT ]; then
     v="$(cat "$STATE/$HOST.owner.$1")" || die "cannot read the record $STATE/$HOST.owner.$1; refusing"
-    [ "$v" = "$2" ] || printf '%s' "${v:-an earlier project of that name}"
-    return 0
+    case "$v" in "$2" | "folder $(esc_folder "$3")" | "path $(rule_path "$3")") return 0 ;; esac
+    printf '%s' "${v:-an earlier project of that name}"; return 0
   fi
   st="$(g_state "$STATE/$HOST.init.$1")" || die "cannot tell whether the mark init.$1 exists in $STATE; refusing"
   [ "$st" = ABSENT ] || printf 'an earlier project of that name'
 }
 
 # record_holders: before routes.json is replaced, keep whose notes each project repo holds: a later run
-# may find no rule for it any more.
+# may find no rule for it any more. A folder or path rule says less than a remote: it never replaces a record.
 record_holders() {
   [ "$DRY_RUN" -eq 0 ] || return 0
-  local t v k seen=" "
+  local t v k seen=" " bare="" st
   mkdir_p "$STATE"
   while IFS='|' read -r t v k; do
     [ "$t" = remote ] || continue
     printf '%s\n' "$v" >"$STATE/$HOST.owner.$k"; seen="$seen$k "
   done <<<"$RULE_LINES"
-  while IFS='|' read -r _ k t v; do
+  while IFS='|' read -r k t v; do
     case "$k" in project-*) ;; *) continue ;; esac
     case "$k" in */*) continue ;; esac
-    [ "$t" = remote ] || continue
+    case "$t" in
+      remote) ;;
+      folder | path) bare="$bare$k|$t $v
+"; continue ;;
+      *) continue ;;
+    esac
     case "$seen" in *" $k "*) continue ;; esac
     printf '%s\n' "$v" >"$STATE/$HOST.owner.$k"; seen="$seen$k "
   done <<<"$ROUTED"
+  while IFS='|' read -r k v; do
+    [ -n "$k" ] || continue
+    st="$(g_state "$STATE/$HOST.owner.$k")" || die "cannot tell whether the record $STATE/$HOST.owner.$k exists; refusing"
+    [ "$st" != ABSENT ] || printf '%s\n' "$v" >"$STATE/$HOST.owner.$k"
+  done <<<"$bare"
 }
 
-# find_lost_routes: each project rule of today that the plan does not cover, whatever the reason. What it
-# routed stops syncing on this host, so plan and summary name it.
+# find_lost_routes: each pattern and alias of today's project rules that the plan does not cover, whatever
+# the reason. What it routed stops syncing on this host, so plan and summary name it.
 find_lost_routes() {
-  local n k t v what covered="" seen="|"
-  while IFS='|' read -r n k t v; do
-    [ -n "$n" ] || continue
-    case "$t" in folder) what="pin|$v|$k" ;; *) what="$t|$v|$k" ;; esac
-    if in_lines "$what" "$RULE_LINES" || in_lines "$what" "$COVERED"; then covered="$covered $n "; fi
-  done <<<"$ROUTED"
-  while IFS='|' read -r n k t v; do
+  local k t v what seen="|"
+  while IFS='|' read -r k t v; do
     case "$k" in project-*) ;; *) continue ;; esac
-    case "$covered" in *" $n "*) continue ;; esac
+    case "$t" in folder) what="pin|$v|$k" ;; path) what="path|$v|$k" ;; *) what="remote|$v|$k" ;; esac
+    if in_lines "$what" "$RULE_LINES" || in_lines "$what" "$COVERED"; then continue; fi
     what="${k#project-}"
     if in_list "$k" ${R_KEYS[@]+"${R_KEYS[@]}"}; then
       case "$t" in remote) what="$what ($v)" ;; *) what="$what ($t $v)" ;; esac
     fi
-    case "$seen" in *"|$n|"* | *"|$what|"*) continue ;; esac   # one word for each rule, and for each repo that goes
-    seen="$seen$n|$what|"
+    case "$seen" in *"|$what|"*) continue ;; esac   # one word for a repo that goes, however many rules it had
+    seen="$seen$what|"
     LOSES_ROUTE="${LOSES_ROUTE:+$LOSES_ROUTE, }$what"
   done <<<"$ROUTED"
 }
@@ -1555,7 +1565,7 @@ same_name() { # path repo: a checkout that another owner's of the same name keep
 discover_projects() {
   step "Plan: workspaces and project discovery"
   local w ws="" d p remote owner repo rest key name x
-  local c_repo=() c_name=() c_key=() c_rule=() c_path=() c_routed=() c_other=() i at is other want sel skipped="" selected="" left=""
+  local c_repo=() c_name=() c_key=() c_rule=() c_path=() c_routed=() c_other=() i at is other want sel skipped="" selected="" left="" all="" r
   load_routes
   if [ ${#WORKSPACES[@]} -eq 0 ] && [ -t 0 ]; then
     say "  Workspace parent folders (not git repos), one per line, empty line to finish:"
@@ -1569,6 +1579,8 @@ discover_projects() {
     ws="$ws$w
 "
     RULE_LINES="${RULE_LINES}pin|$(esc_folder "$w")|project-code-workspace
+"
+    COVERED="${COVERED}path|$(rule_path "$w")|project-code-workspace
 "
     say "  workspace $w -> $WORKSPACE_REPO (folder pin)"
   done
@@ -1603,8 +1615,10 @@ $ws" seen="" checkouts
     fi
     in_list "$key" ${R_KEYS[@]+"${R_KEYS[@]}"} && continue
     is=0 other="" want="github.com/$owner/$repo"
-    if routed_here "$key" "$want" "$p"; then is=1; else other="$(repo_holder "$key" "$want")"; fi
-    # one checkout per repo name: the first one found, but a routed one beats one that is not
+    if routed_here "$key" "$want" "$p"; then is=1; else other="$(repo_holder "$key" "$want" "$p")"; fi
+    all="${all}remote|$want|$key|$p
+"
+    # one checkout per repo name: a routed one, else the one whose notes the memory repo holds, else the first
     at=-1
     for i in ${c_repo[@]+"${!c_repo[@]}"}; do
       [ "${c_repo[$i]}" != "$repo" ] || at="$i"
@@ -1613,9 +1627,9 @@ $ws" seen="" checkouts
       c_repo+=("$repo"); c_name+=("$name"); c_key+=("$key"); c_rule+=("remote|$want|$key")
       c_path+=("$p"); c_routed+=("$is"); c_other+=("$other")
       seen="$seen $repo"
-    elif [ "$is" -eq 1 ] && [ "${c_routed[$at]}" -eq 0 ]; then
+    elif [ -n "${c_other[$at]}" ] && [ -z "$other" ]; then   # so the one held is not routed
       [ "${c_rule[$at]}" = "remote|$want|$key" ] || same_name "${c_path[$at]}" "$repo"
-      c_rule[$at]="remote|$want|$key"; c_path[$at]="$p"; c_routed[$at]=1; c_other[$at]=""
+      c_rule[$at]="remote|$want|$key"; c_path[$at]="$p"; c_routed[$at]="$is"; c_other[$at]=""
     elif [ "${c_rule[$at]}" != "remote|$want|$key" ]; then
       same_name "$p" "$repo"
     fi
@@ -1638,9 +1652,12 @@ $ws" seen="" checkouts
       RULE_LINES="${RULE_LINES}${c_rule[$i]}
 "
       selected="$selected ${c_repo[$i]}"
-      COVERED="${COVERED}pin|$(esc_folder "${c_path[$i]}")|${c_key[$i]}
-path|${c_path[$i]}|${c_key[$i]}
+      while IFS= read -r r; do   # every clone of that remote, not only the listed one
+        case "$r" in "${c_rule[$i]}|"*) r="${r#"${c_rule[$i]}|"}" ;; *) continue ;; esac
+        COVERED="${COVERED}pin|$(esc_folder "$r")|${c_key[$i]}
+path|$(rule_path "$r")|${c_key[$i]}
 "
+      done <<<"$all"
       [ -z "${c_other[$i]}" ] || CHANGES_HANDS="${CHANGES_HANDS}  ${c_name[$i]} changes from ${c_other[$i]} to $(cut -d'|' -f2 <<<"${c_rule[$i]}"); the notes in it stay
 "
     else
@@ -2489,7 +2506,7 @@ step_summary() {
   fi
   say "  next:"
   say "    - run /reload-plugins in each open Claude session, or restart the sessions, so the memory-notices hooks load"
-  [ -z "$LOSES_ROUTE" ] || say "    - if a route named above should have stayed: name its project with --project and run again, or merge the rule back from the newest $ROUTES.bak.<time>"
+  [ -z "$LOSES_ROUTE" ] || say "    - if a route named above should have stayed: run again with the flag that covers it (--project, --workspace, --own-owner, or the same --role as before), or merge the rule back from the newest $ROUTES.bak.<time>"
   for i in ${NEXT_STEPS[@]+"${!NEXT_STEPS[@]}"}; do say "    - ${NEXT_STEPS[$i]}"; done
   [ ${#PENDING_JOINS[@]} -eq 0 ] || say "    - after the join is accepted: claude-memsync status"
 }
