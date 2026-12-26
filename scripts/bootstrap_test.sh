@@ -1523,7 +1523,7 @@ pjrun --project app
 mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
 pjrun
 check "two owners, the unrouted checkout found first: the routed one stays" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
-OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed)"
+OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, leave that owner out with --keep-out-owner, or give this one a rule in routes.json)"
 check "... and the other one is listed as not synced" outline "$OTHERL"
 # neither is routed any more: the project whose notes the repo holds still comes before the one found first
 pjrun --skip-project app
@@ -1582,6 +1582,21 @@ mv "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-alpha" "$BASE
 pjrun
 check "a rerun that changes nothing still records whose notes the repo holds, as for a host set up earlier" \
   bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = github.com/gitgat/alpha ]' _ "$RC" "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-alpha"
+# the route goes before any plain run: the record must still know every name the rules had
+n=25
+for rules in '{"remote":"github.com/old-owner/app","aliases":["github.com/GitGat/app"],"repo":"project-app"}' \
+  '{"remote":"github.com/old-owner/app","repo":"project-app"},{"remote":"github.com/gitgat/app","repo":"project-app"}'; do
+  n=$((n + 1)); pjhome "fnc$n"; pjremote app; handroutes "$rules"
+  mkgit "$H/code/a-other" "git@github.com:example-org/app.git"; mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
+  pjrun --skip-project app; pjrun --project app
+  check "a hand-made rule knew the owner as a second name (fnc$n), and the route went: the name still brings that checkout" \
+    bash -c '[ "$1" = "0|github.com/gitgat/app" ] && ! grep -q "changes from" <<<"$2"' _ "$RC|$(remotes)" "$OUT"
+done
+pjhome fnc28 alpha
+pjrun --project alpha
+handroutes '{"folder":"-made-by-hand","repo":"project-alpha"}'
+pjrun --all-projects
+check "a folder rule made later does not outweigh the recorded owner" [ "$RC|$(remotes)" = "0|github.com/gitgat/alpha" ]
 pjhome fnc25
 handroutes '{"folder":"-q","repo":"project-1"},{"folder":"-r","repo":"project-b"}'
 pjrun
