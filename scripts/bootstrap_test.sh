@@ -1483,6 +1483,25 @@ check "the same name with another owner, while the key is routed to the first on
 check "... it is listed" listed mine app
 check "... with a word on whose notes the repo holds" outline "      (mem-project-app holds the notes of github.com/gitgat/app; naming this one puts its notes there too)"
 check "... and the plan says that the route goes" outline "  loses its route on this host: app"
+# the rule is gone from routes.json now; whose notes the repo holds must not be forgotten with it
+HOLDS="      (mem-project-app holds the notes of github.com/gitgat/app; naming this one puts its notes there too)"
+pjrun --all-projects
+check "... a later --all-projects still leaves the other owner's checkout out" [ "$RC|$(remotes)|$(outcount "$HOLDS")" = "0||2" ]
+pjrun --all-projects
+check "... and the one after it too" [ "$RC|$(remotes)|$(outcount "$HOLDS")" = "0||2" ]
+pjrun --project app
+check "... --project takes it, and plan and summary say that the repo changes hands" \
+  [ "$RC|$(remotes)|$(outcount "  mem-project-app changes from github.com/gitgat/app to github.com/example-org/app; the notes in it stay")" = "0|github.com/example-org/app|2" ]
+pjhome fnc18; pjremote app
+mkgit "$H/code/mine" "git@github.com:gitgat/app.git"
+pjrun --project app; pjrun --skip-project app
+pjrun --all-projects
+check "the same owner's checkout, left out by one run, comes back with --all-projects" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
+pjrun --skip-project app
+mv "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-app" "$BASE/fnc18.owner"
+pjrun --all-projects
+check "a repo set up here with neither rule nor record: --all-projects leaves it alone and says so" \
+  [ "$RC|$(remotes)|$(outcount "      (mem-project-app holds the notes of an earlier project of that name; naming this one puts its notes there too)")" = "0||2" ]
 pjhome fnc16 beta; pjremote app
 handroutes '{"remote":"github.com/gitgat/app","repo":"project-app"}'
 mkgit "$H/code/other" "git@github.com:example-org/app.git"
@@ -1504,11 +1523,40 @@ pjrun --project app
 mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
 pjrun
 check "two owners, the unrouted checkout found first: the routed one stays" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
+OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed)"
+check "... and the other one is listed as not synced" outline "$OTHERL"
+pjhome fnc19; pjremote app
+handroutes '{"remote":"github.com/example-org/app","repo":"project-app"},{"remote":"github.com/gitgat/app","repo":"project-app"}'
+mkgit "$H/code/a-other" "git@github.com:example-org/app.git"; mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
+pjrun
+check "two owners routed to one repo by hand: one stays, and the route of the other is named as lost" \
+  [ "$RC|$(remotes)|$(outcount "  loses its route on this host: app (github.com/gitgat/app)")" = "0|github.com/example-org/app|2" ]
+
+esc() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
+pjhome fnc20; mkdir -p "$H/ws2"
+pjrun; runboot --host testmac --role personal-dev --workspace "$H/ws2" --own-owner gitgat --yes
+check "a rerun with another workspace folder: the pin of the first one is named as lost, in plan and summary" \
+  [ "$RC|$(outcount "  loses its route on this host: code-workspace (folder $(esc "$H/code"))")" = "0|2" ]
+pjhome fnc21 alpha
+pjrun --project alpha
+runboot --host testmac --role homelab --dry-run
+check "another role leaves the project routes out: that is said too" outline "  loses its route on this host: code-workspace, alpha"
 
 pjhome fnc8 alpha beta
+handroutes "{\"folder\":\"$(esc "$H/code/alpha")\",\"repo\":\"project-alpha\"}"
+pjrun
+check "a folder rule made by hand for this very checkout counts as routed" [ "$RC|$(routed)" = "0|alpha" ]
+check "... and is not said to go: the checkout stays" bash -c '! grep -q "loses its route" <<<"$1"' _ "$OUT"
+pjhome fnc22 alpha
 handroutes '{"folder":"-made-by-hand","repo":"project-alpha"}'
 pjrun
-check "a folder rule made by hand for a project key counts as routed" [ "$RC|$(routed)" = "0|alpha" ]
+check "a folder rule for another folder lets no checkout in: listed, and the rule is named as lost" \
+  [ "$RC|$(routed)|$(outcount "    $H/code/alpha  --project alpha")|$(outcount "  loses its route on this host: alpha")" = "0||2|2" ]
+pjhome fnc23 alpha
+handroutes '{"remote":"github.com/old-owner/alpha","aliases":["github.com/GitGat/alpha"],"repo":"project-alpha"}'
+pjrun
+check "an alias in the rule counts as routed, as after a transfer" [ "$RC|$(remotes)" = "0|github.com/gitgat/alpha" ]
+check "... and nothing is said to be lost" bash -c '! grep -q "loses its route" <<<"$1"' _ "$OUT"
 
 MIXED='{"remote":"github.com/gitgat/app","repo":"project-app"},{"folder":"-made-by-hand","repo":"project-app"}'
 pjhome fnc9; pjremote app; handroutes "$MIXED"
@@ -1537,7 +1585,9 @@ rules_refused() {
     && grep -qE '^ERROR: cannot read the rules in .*routes\.json .*left as it is$' <<<"$OUT" && nothing_made
 }
 BADN=0
-for body in '{ not json' '{"routes":{}}' '{"routes":["x"]}' '{"routes":null}' '{"routes":[{"repo":1}]}' '{"routes":[{"repo":"project-alpha","remote":null}]}'; do
+for body in '{ not json' '{"routes":{}}' '{"routes":["x"]}' '{"routes":null}' '{"routes":[{"repo":1}]}' '{"routes":[{"repo":"project-alpha","remote":null}]}' \
+  '{"Routes":[{"remote":"github.com/gitgat/alpha","repo":"project-alpha"}]}' '{"routes":[{"remote":"github.com/gitgat/alpha","Repo":"project-alpha"}]}' \
+  '{"routes":[{"remote":"github.com/gitgat/alpha","aliases":"x","repo":"project-alpha"}]}' '{"routes":[{"repo":"project-alpha"}]}'; do
   BADN=$((BADN + 1))
   pjhome "fnc-bad$BADN" alpha
   mkdir -p "$H/.config/claude-memsync"; printf '%s\n' "$body" >"$H/.config/claude-memsync/routes.json"
@@ -1632,6 +1682,7 @@ repostate mem-project-delta README.md
 mkdir -p "$H/.local/state/claude-memsync-bootstrap"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-epsilon"
 : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-iota"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-theta"
 mkdir -p "$H/.claudesync.d/project-epsilon" "$H/.claudesync.d/project-iota"
+for w in epsilon iota; do echo "github.com/gitgat/$w" >"$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-$w"; done   # as the run that set them up leaves it
 ORGARGS=(--org-token-cmd "secret-tool read x"); pjall --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -8
 check "a repo with recipients and notes: would join" planned mem-personal "would join"
@@ -1808,10 +1859,12 @@ hmprep hr4; mkdir -p "$D/half" "$H/.config/claude-memsync"
 printf '{"x":"/\\u0000bad","repos":{"project-alpha":{"config":"%s/.claudesync.d/project-alpha/config.json"}}}\n' "$H" >"$H/.config/claude-memsync/routes.json"
 pjall --jobs 2
 hmrefused "a routes.json with a string Python cannot resolve (a null byte) still names the dir: refused, dir left alone"
+check "... by the guard, which names routes.json" grep -q 'routes.json.*refusing to move it' <<<"$OUT"
 hmprep hr5; mkdir -p "$D/half" "$H/.config/claude-memsync"
 printf '{"repos":{"project-alpha":{"config":"project-alpha/config.json"}}}\n' >"$H/.config/claude-memsync/routes.json"
 pjall --jobs 2
 hmrefused "a relative config path (resolved against the daemon's directory, so unknowable here): refused, dir left alone"
+check "... by the guard too" grep -q 'routes.json.*refusing to move it' <<<"$OUT"
 hmprep hr6; mkdir -p "$D/half" "$H/.config/claude-memsync"; ln -s "$H/no-such-routes" "$H/.config/claude-memsync/routes.json"
 pjall --jobs 2
 hmrefused "a dangling symlink as routes.json is not skipped: refused, dir left alone"
@@ -1846,6 +1899,14 @@ printf '%s\n' "{ not json" >"$H/.config/claude-memsync/routes.json"
 runboot --host testhost --role homelab --yes
 check "homelab, a half-made dir and a routes.json that cannot be parsed: the guard refuses, dir left alone" \
   bash -c "[ $RC -ne 0 ] && [ -d '$D/half' ] && ! ls -d '$H/.claudesync.d'/personal.half-made.* >/dev/null 2>&1 && ! grep -q 'repo create' '$STUB_DIR/gh.log' && grep -q 'cannot tell whether .*routes.json (which this bootstrap did not write) names' <<<\"\$1\"" _ "$OUT"
+
+newhome hr8; D="$H/.claudesync.d/personal"
+mkdir -p "$D/half" "$H/.local/state/claude-memsync-bootstrap" "$H/.config/claude-memsync"
+: >"$H/.local/state/claude-memsync-bootstrap/testhost.initing.personal"
+ln -s "$H/no-such-routes" "$H/.config/claude-memsync/routes.json"
+runboot --host testhost --role homelab --yes
+check "homelab, a half-made dir and a dangling routes.json: the guard refuses, dir left alone" \
+  bash -c "[ $RC -ne 0 ] && [ -d '$D/half' ] && ! ls -d '$H/.claudesync.d'/personal.half-made.* >/dev/null 2>&1 && grep -q 'routes.json.*refusing to move' <<<\"\$1\"" _ "$OUT"
 
 echo "--- routes.json backups are timestamped and never overwritten"
 pjhome rb alpha
