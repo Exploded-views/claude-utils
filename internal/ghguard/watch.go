@@ -27,14 +27,10 @@ type Watch struct {
 	C        *Client
 	Owner    string
 	Name     string
-	Now      func() time.Time // defaults to time.Now
-	StateDir string           // where the status file goes (e.g. <sync>/.state)
+	Now      func() time.Time     // the wall clock, defaults to time.Now
+	Up       func() time.Duration // the clock no one can set; nil: the one inside Now's times
+	StateDir string               // where the status file goes (e.g. <sync>/.state)
 	Logf     func(format string, args ...any)
-
-	// Verified is when the repo was last checked before this Watch was built;
-	// MaxAge counts from it until a check of the Watch succeeds. Zero means the
-	// first Allowed call.
-	Verified time.Time
 
 	// Precheck, when set, runs on every Allowed call (not rate limited); an
 	// error blocks pushing until it passes again (e.g. the push URL changed).
@@ -44,8 +40,8 @@ type Watch struct {
 	MaxAge      time.Duration // default 24h
 
 	mu         sync.Mutex
-	last       time.Time
-	lastOK     time.Time
+	last       instant // the last call of the API
+	lastOK     instant // the last success
 	etag       string
 	notPrivate bool
 	moved      string // identity verdict of the last non-304 answer ("" = ok)
@@ -64,6 +60,37 @@ func (w *Watch) now() time.Time {
 	return time.Now()
 }
 
+// instant is one moment on both clocks.
+type instant struct {
+	wall time.Time
+	up   time.Duration
+}
+
+func (w *Watch) instant() instant {
+	at := instant{wall: w.now()}
+	if w.Up != nil {
+		at.up = w.Up()
+	}
+	return at
+}
+
+// between is the time from a to b.
+func (w *Watch) between(a, b instant) time.Duration {
+	if w.Up != nil {
+		return b.up - a.up
+	}
+	return b.wall.Sub(a.wall)
+}
+
+// MarkVerified says that the repo was verified private just now, by a check
+// outside the Watch: MaxAge counts from here until a check of the Watch
+// succeeds. Without it, it counts from the first Allowed call.
+func (w *Watch) MarkVerified() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lastOK = w.instant()
+}
+
 func (w *Watch) logf(f string, a ...any) {
 	if w.Logf != nil {
 		w.Logf(f, a...)
@@ -76,7 +103,8 @@ func (w *Watch) ok() bool { return !w.notPrivate && w.moved == "" && !w.stale &&
 func (w *Watch) Allowed() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	now := w.now()
+	at := w.instant()
+	now := at.wall
 	if w.Precheck != nil {
 		if err := w.Precheck(); err != nil {
 			if !w.preBad {
@@ -93,16 +121,13 @@ func (w *Watch) Allowed() bool {
 			w.writeState(w.stateText(now))
 		}
 	}
-	if w.lastOK.IsZero() {
-		w.lastOK = w.Verified
-		if w.lastOK.IsZero() {
-			w.lastOK = now
-		}
+	if w.lastOK.wall.IsZero() {
+		w.lastOK = at
 	}
-	if !w.last.IsZero() && now.Sub(w.last) < RecheckEvery {
+	if !w.last.wall.IsZero() && w.between(w.last, at) < RecheckEvery {
 		return w.ok()
 	}
-	w.last = now
+	w.last = at
 	maxF, maxAge := w.MaxFailures, w.MaxAge
 	if maxF <= 0 {
 		maxF = 24
@@ -118,7 +143,7 @@ func (w *Watch) Allowed() bool {
 			w.failLogged = true
 			w.logf("private-only recheck failed (keeping last known state): %v", err)
 		}
-		if !w.stale && (w.fails >= maxF || now.Sub(w.lastOK) >= maxAge) {
+		if !w.stale && (w.fails >= maxF || w.between(w.lastOK, at) >= maxAge) {
 			w.stale = true
 			w.logf("repo %s/%s could not be verified private for too long: pushing stopped, commits stay local", w.Owner, w.Name)
 			w.writeState("unverifiable since " + now.UTC().Format(time.RFC3339))
@@ -128,7 +153,7 @@ func (w *Watch) Allowed() bool {
 	}
 	w.failLogged = false
 	w.fails = 0
-	w.lastOK = now
+	w.lastOK = at
 	wasStale := w.stale
 	w.stale = false
 	changed := false
