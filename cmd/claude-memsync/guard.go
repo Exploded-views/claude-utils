@@ -626,6 +626,9 @@ func runRepo(args []string) int {
 	return repoCreateRun(cfg, *org, flags.Arg(0), os.Stdout, os.Stderr)
 }
 
+// pushNow is the clock of the push guards; tests move it.
+var pushNow = time.Now
+
 // pushWatch returns the loop's PushAllowed hook, or nil when private-only is
 // off. With a client it re-checks against the API (ghguard.Watch); with a
 // configured source that gives no token it blocks until the source works and
@@ -644,7 +647,7 @@ func pushWatch(cfg config.Config, logf func(string, ...any)) func() bool {
 	c, err := guardClient(cfg)
 	owner, name, perr := ghguard.ParseRemote(cfg.RemoteURL)
 	watch := func(c *ghguard.Client) func() bool {
-		w := &ghguard.Watch{C: c, Owner: owner, Name: name, Precheck: pre,
+		w := &ghguard.Watch{C: c, Owner: owner, Name: name, Now: pushNow, Precheck: pre,
 			MaxFailures: cfg.RecheckMaxFailures, MaxAge: time.Duration(cfg.RecheckMaxAgeHours) * time.Hour,
 			StateDir: filepath.Join(cfg.SyncDir, ".state"), Logf: logf}
 		return w.Allowed
