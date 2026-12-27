@@ -31,6 +31,11 @@ type Watch struct {
 	StateDir string           // where the status file goes (e.g. <sync>/.state)
 	Logf     func(format string, args ...any)
 
+	// Verified is when the repo was last checked before this Watch was built;
+	// MaxAge counts from it until a check of the Watch succeeds. Zero means the
+	// first Allowed call.
+	Verified time.Time
+
 	// Precheck, when set, runs on every Allowed call (not rate limited); an
 	// error blocks pushing until it passes again (e.g. the push URL changed).
 	Precheck func() error
@@ -89,7 +94,10 @@ func (w *Watch) Allowed() bool {
 		}
 	}
 	if w.lastOK.IsZero() {
-		w.lastOK = now // the daemon-start check is the baseline
+		w.lastOK = w.Verified
+		if w.lastOK.IsZero() {
+			w.lastOK = now
+		}
 	}
 	if !w.last.IsZero() && now.Sub(w.last) < RecheckEvery {
 		return w.ok()

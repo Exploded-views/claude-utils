@@ -646,8 +646,10 @@ func pushWatch(cfg config.Config, logf func(string, ...any)) func() bool {
 	}
 	c, err := guardClient(cfg)
 	owner, name, perr := ghguard.ParseRemote(cfg.RemoteURL)
+	// Called right after a check that said private: the one at the start, or
+	// the one that ended a wait.
 	watch := func(c *ghguard.Client) func() bool {
-		w := &ghguard.Watch{C: c, Owner: owner, Name: name, Now: pushNow, Precheck: pre,
+		w := &ghguard.Watch{C: c, Owner: owner, Name: name, Now: pushNow, Verified: pushNow(), Precheck: pre,
 			MaxFailures: cfg.RecheckMaxFailures, MaxAge: time.Duration(cfg.RecheckMaxAgeHours) * time.Hour,
 			StateDir: filepath.Join(cfg.SyncDir, ".state"), Logf: logf}
 		return w.Allowed

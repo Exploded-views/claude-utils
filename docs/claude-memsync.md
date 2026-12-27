@@ -1176,7 +1176,7 @@ configured remote, checked at `init` and daemon start. The name, host and
 push-URL checks run with or without a token; without one the API check cannot
 run, so the repo is held. The hourly re-check also stops pushing after `recheckMaxFailures`
 consecutive failures or `recheckMaxAgeHours` without a success (defaults 24 and
-24). The timer needs `githubTokenFile` set; install refuses otherwise. `githubHost`
+24); the check at daemon start is the first success. The timer needs `githubTokenFile` set; install refuses otherwise. `githubHost`
 must pair with the API: github.com with api.github.com, or another host with
 `githubApiUrl` set to `https://<host>/api/v3` or `https://api.<host>`. The mode
 refuses ssh remotes while `core.sshCommand`, `GIT_SSH_COMMAND` or `GIT_SSH` is
