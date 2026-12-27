@@ -14,6 +14,7 @@ import (
 	"github.com/MarimerLLC/claude-utils/internal/agecrypt"
 	"github.com/MarimerLLC/claude-utils/internal/config"
 	"github.com/MarimerLLC/claude-utils/internal/gitwt"
+	"github.com/MarimerLLC/claude-utils/internal/lock"
 	"github.com/MarimerLLC/claude-utils/internal/route"
 	"github.com/MarimerLLC/claude-utils/internal/scrub"
 	syncpkg "github.com/MarimerLLC/claude-utils/internal/sync"
@@ -268,6 +269,9 @@ func bootstrapOwned(cfg config.Config, force bool, denylist []byte, owns func(st
 func bootstrapWith(cfg config.Config, force bool, denylist []byte, enc *encryptSpec) error {
 	return bootstrapFull(cfg, force, denylist, enc, nil)
 }
+
+// takeInitLock is a seam for tests.
+var takeInitLock = lock.Acquire
 
 // bootstrapFull is bootstrap with both: optional encryption and the folders it
 // may touch limited by owns.
