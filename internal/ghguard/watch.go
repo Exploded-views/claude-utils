@@ -28,7 +28,7 @@ type Watch struct {
 	Owner    string
 	Name     string
 	Now      func() time.Time     // the wall clock, defaults to time.Now
-	Up       func() time.Duration // the clock no one can set; nil: the one inside Now's times
+	Up       func() time.Duration // a clock nobody can set, defaults to the process's own
 	StateDir string               // where the status file goes (e.g. <sync>/.state)
 	Logf     func(format string, args ...any)
 
@@ -60,26 +60,33 @@ func (w *Watch) now() time.Time {
 	return time.Now()
 }
 
-// instant is one moment on both clocks.
+// started is where the default Up clock begins.
+var started = time.Now()
+
+// instant is one moment on both clocks: the wall clock runs on while the
+// machine sleeps but can be set, the up clock cannot be set but may stand
+// still in sleep.
 type instant struct {
 	wall time.Time
 	up   time.Duration
 }
 
 func (w *Watch) instant() instant {
-	at := instant{wall: w.now()}
-	if w.Up != nil {
-		at.up = w.Up()
+	up := w.Up
+	if up == nil {
+		up = func() time.Duration { return time.Since(started) }
 	}
-	return at
+	// Round(0) drops the up clock that time.Now carries: Sub would use it and
+	// leave the wall clock out.
+	return instant{wall: w.now().Round(0), up: up()}
 }
 
-// between is the time from a to b.
-func (w *Watch) between(a, b instant) time.Duration {
-	if w.Up != nil {
-		return b.up - a.up
-	}
-	return b.wall.Sub(a.wall)
+// between is the time from a to b, the larger of what the two clocks say, so
+// that hours asleep count and a wall clock set back gains nothing. A wall
+// clock that jumps ahead brings the next check forward; pushing stops only if
+// that check fails too.
+func between(a, b instant) time.Duration {
+	return max(b.wall.Sub(a.wall), b.up-a.up)
 }
 
 // MarkVerified says that the repo was verified private just now, by a check
@@ -124,7 +131,7 @@ func (w *Watch) Allowed() bool {
 	if w.lastOK.wall.IsZero() {
 		w.lastOK = at
 	}
-	if !w.last.wall.IsZero() && w.between(w.last, at) < RecheckEvery {
+	if !w.last.wall.IsZero() && between(w.last, at) < RecheckEvery {
 		return w.ok()
 	}
 	w.last = at
@@ -143,7 +150,7 @@ func (w *Watch) Allowed() bool {
 			w.failLogged = true
 			w.logf("private-only recheck failed (keeping last known state): %v", err)
 		}
-		if !w.stale && (w.fails >= maxF || w.between(w.lastOK, at) >= maxAge) {
+		if !w.stale && (w.fails >= maxF || between(w.lastOK, at) >= maxAge) {
 			w.stale = true
 			w.logf("repo %s/%s could not be verified private for too long: pushing stopped, commits stay local", w.Owner, w.Name)
 			w.writeState("unverifiable since " + now.UTC().Format(time.RFC3339))
