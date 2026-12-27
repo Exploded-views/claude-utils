@@ -105,7 +105,7 @@ func (l *Loop) Run(ctx context.Context) error {
 
 	repo := gitwt.New(l.Cfg.SyncDir)
 	if !repo.IsRepo() {
-		return fmt.Errorf("sync dir %s is not a git repo — run `claude-memsync init` first", l.Cfg.SyncDir)
+		return fmt.Errorf("sync dir %s is not a git repo: stop the service, run `claude-memsync init`, then start it", l.Cfg.SyncDir)
 	}
 
 	mirrorProjects := filepath.Join(l.Cfg.SyncDir, "projects")

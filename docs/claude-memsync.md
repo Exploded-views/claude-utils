@@ -2023,7 +2023,8 @@ would need name hashing or a different tool.
   pruned; delete the directory at any time.
 - Moving the `claude-memsync` or `claude-memmerge` binary breaks the configured
   paths (re-run `init --force`, or fix the `filter.memage.*` and `merge.*` git
-  config).
+  config). `init` refuses while the service runs on the sync dir: run
+  `claude-memsync stop`, then `init --force`, then `claude-memsync start`.
 
 ## Host lifecycle
 
