@@ -2,6 +2,7 @@ package ghguard
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,9 +14,12 @@ import (
 )
 
 const (
-	// RecheckEvery is the most often a Watch calls the API.
+	// RecheckEvery is the most often a Watch calls the API while the last
+	// success is younger than MaxAge.
 	RecheckEvery = time.Hour
-	stateFile    = "visibility"
+	// retryAfter is the shortest time between two calls past MaxAge.
+	retryAfter = time.Minute
+	stateFile  = "visibility"
 )
 
 // Watch re-checks a repo's visibility at most once an hour, with an ETag so an
@@ -23,6 +27,9 @@ const (
 // A repo that is no longer private stops pushing (commits stay local). A single
 // API failure keeps the last known state, but pushing also stops (fail closed)
 // after MaxFailures consecutive failures or MaxAge without a successful check.
+// Past MaxAge only a new success lets a push through, so the hour is not waited
+// for: the next calls come after a minute, then two, four and so on up to an
+// hour. An API that says "slow down" (403, 429) is left alone for the hour.
 type Watch struct {
 	C        *Client
 	Owner    string
@@ -40,8 +47,9 @@ type Watch struct {
 	MaxAge      time.Duration // default 24h
 
 	mu         sync.Mutex
-	last       instant // the last call of the API
-	lastOK     instant // the last success
+	last       instant       // the last call of the API
+	lastOK     instant       // the last success
+	retry      time.Duration // the time to the next call past MaxAge, if over retryAfter
 	etag       string
 	notPrivate bool
 	moved      string // identity verdict of the last non-304 answer ("" = ok)
@@ -131,10 +139,6 @@ func (w *Watch) Allowed() bool {
 	if w.lastOK.wall.IsZero() {
 		w.lastOK = at
 	}
-	if !w.last.wall.IsZero() && between(w.last, at) < RecheckEvery {
-		return w.ok()
-	}
-	w.last = at
 	maxF, maxAge := w.MaxFailures, w.MaxAge
 	if maxF <= 0 {
 		maxF = 24
@@ -142,6 +146,18 @@ func (w *Watch) Allowed() bool {
 	if maxAge <= 0 {
 		maxAge = 24 * time.Hour
 	}
+	over := between(w.lastOK, at) >= maxAge
+	wait := RecheckEvery
+	if over {
+		wait = max(w.retry, retryAfter)
+	}
+	if !w.last.wall.IsZero() && between(w.last, at) < wait {
+		if over {
+			w.stop(now)
+		}
+		return w.ok()
+	}
+	w.last = at
 
 	repo, etag, unchanged, err := w.C.getRepoCond(w.Owner, w.Name, w.etag)
 	if err != nil {
@@ -150,16 +166,20 @@ func (w *Watch) Allowed() bool {
 			w.failLogged = true
 			w.logf("private-only recheck failed (keeping last known state): %v", err)
 		}
-		if !w.stale && (w.fails >= maxF || between(w.lastOK, at) >= maxAge) {
-			w.stale = true
-			w.logf("repo %s/%s could not be verified private for too long: pushing stopped, commits stay local", w.Owner, w.Name)
-			w.writeState("unverifiable since " + now.UTC().Format(time.RFC3339))
-			w.wrote = true
+		var status *StatusError
+		if errors.As(err, &status) && (status.Code == http.StatusForbidden || status.Code == http.StatusTooManyRequests) {
+			w.retry = RecheckEvery
+		} else if over {
+			w.retry = min(max(2*w.retry, retryAfter), RecheckEvery)
+		}
+		if over || w.fails >= maxF {
+			w.stop(now)
 		}
 		return w.ok()
 	}
 	w.failLogged = false
 	w.fails = 0
+	w.retry = 0
 	w.lastOK = at
 	wasStale := w.stale
 	w.stale = false
@@ -207,6 +227,17 @@ func (w *Watch) Allowed() bool {
 	return w.ok()
 }
 
+// stop ends pushing until the next success.
+func (w *Watch) stop(now time.Time) {
+	if w.stale {
+		return
+	}
+	w.stale = true
+	w.logf("repo %s/%s could not be verified private for too long: pushing stopped, commits stay local", w.Owner, w.Name)
+	w.writeState("unverifiable since " + now.UTC().Format(time.RFC3339))
+	w.wrote = true
+}
+
 func (w *Watch) stateText(now time.Time) string {
 	switch {
 	case w.notPrivate:
@@ -247,7 +278,7 @@ func (c *Client) getRepoCond(owner, name, etag string) (Repo, string, bool, erro
 		return Repo{}, etag, true, nil
 	}
 	if code != http.StatusOK {
-		return Repo{}, "", false, fmt.Errorf("GitHub API returned HTTP %d for %s/%s", code, owner, name)
+		return Repo{}, "", false, &StatusError{Code: code, What: "for " + owner + "/" + name}
 	}
 	var r Repo
 	if err := json.Unmarshal(b, &r); err != nil {
