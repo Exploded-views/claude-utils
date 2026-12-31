@@ -1481,7 +1481,7 @@ $ws" seen="" checkouts
   if [ "$chose" -eq 1 ]; then
     say "  selected projects:${seen:- none}"
     say "  skipped by choice:${skipped:- none}"
-    CHOICE_NOTE="projects: ${#R_KEYS[@]} repos planned; skipped by choice:${skipped:- none}"
+    CHOICE_NOTE="projects: ${#R_KEYS[@]} repos planned in all; skipped by choice:${skipped:- none}"
   fi
   if [ -n "$NOT_SYNCED" ]; then say "  not synced:"; printf '%s' "$NOT_SYNCED"; fi
   say "  related suggestions: not built yet"
@@ -1495,7 +1495,7 @@ repo_outlook() {
   local name="${R_NAMES[$1]}" key="${R_KEYS[$1]}" out v
   if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name" 2>&1)"; then
     if ! printf '%s' "$out" | grep -qF 'HTTP 404'; then printf 'not checked: GitHub did not say whether it exists'
-    elif done_p "init.$key"; then printf 'likely to fail: it was set up on this host, but the org token sees no such repo now'
+    elif done_p "init.$key"; then printf 'would create it again, then likely fail: it was set up on this host, but the org token sees no such repo now'
     else printf 'would create: the org token sees no such repo'; fi
     return 0
   fi
@@ -1523,8 +1523,13 @@ elif names <= {".age-recipients", ".gitattributes", ".gitignore", "joins"}:
     print("likely to fail: another host set it up but has pushed no notes yet")
 else:
     print("would join: a member host has to accept")')" || v="not checked: it exists, but its file list cannot be understood"
-  # begun here and interrupted: the host that set it up may be this one
-  case "$v" in would\ join*|likely*) ! done_p "initing.$key" || v="would try again: an earlier run on this host was interrupted" ;; esac
+  # begun here and not finished: the host that set it up may be this one
+  if done_p "initing.$key"; then
+    case "$v" in
+      would\ join*) v="$v (an earlier run here did not finish)" ;;
+      likely*) v="$v (an earlier run here did not finish, so that host may be this one)" ;;
+    esac
+  fi
   printf '%s' "$v"
 }
 
@@ -1945,7 +1950,7 @@ raise SystemExit(0 if old == new else 1)'
 }
 
 # Runs before any repo or key is created: a plan that no longer matches the
-# routes.json from an earlier run (a new project or workspace) is regenerated
+# routes.json from an earlier run (a project or workspace was added or left out) is regenerated
 # here, or the run stops, rather than creating repos nothing routes to.
 step_routes() {
   step "e. routes.json and denylists"
@@ -1982,7 +1987,7 @@ step_routes() {
     if routes_same "$new"; then say "  routes.json already matches the plan"; return 0; fi
     if done_p routes; then
       regen=1
-      say "  the plan differs from the routes.json written by an earlier run (a new project or workspace): regenerating it; the old one is kept as $ROUTES.bak.<time>"
+      say "  the plan differs from the routes.json written by an earlier run (a project or workspace was added or left out): regenerating it; the old one is kept as $ROUTES.bak.<time>"
     elif [ "$YES" -eq 0 ]; then
       die "$ROUTES already exists and differs from this plan; refusing to overwrite it (pass --yes to replace it, a timestamped .bak.<time> is kept)"
     fi

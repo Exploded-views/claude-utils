@@ -6,6 +6,13 @@ candidate** (useful on its own; not proposed upstream yet), or **ported from
 upstream** (a fix upstream made first). Versions before the
 fork are upstream's own releases.
 
+## Unreleased
+
+- **A dry run of the bootstrap says for every repo what a real run would do**: create it, set it up, join it, or fail and why, from read calls to GitHub only. A missing check key file does not end the dry run; the plan names it. With `--delete-org-token-file` the pause for that file says that the token file is deleted and that a new one is needed. *Fork-only.*
+- **`--project` and `--skip-project` can be used together**: the bootstrap takes the named projects less the skipped ones, in any order; a name given to both is skipped. The paste prompt's `PROJECTS` and `SKIP_PROJECTS` work the same way. *Fork-only.*
+- **A passing GitHub error no longer ends the bootstrap**: when a look or a create fails with an error that goes away by itself, the script waits, looks whether the repo is there, and makes one more try if GitHub doesn't show it. *Fork-only.*
+- **The bootstrap can leave out its plugin step**: `--no-plugin` skips it, and the script skips it by itself when another marketplace's `memory-notices` is installed, because two copies run every hook twice. Plan and summary say so. *Fork-only.*
+
 ## v0.5.0-ev.3 (2026-12-24)
 
 - **A pulled change no longer replaces a note you just wrote**: a note edited in `~/.claude` while a pull ran, or whose edit the daemon had not seen yet, was overwritten when another PC had changed the same note, and deleted when that PC had deleted or renamed it, with no copy kept. Now a note there is replaced or deleted only if it is still the version last synced. Otherwise it stays, the incoming version is merged into a `MEMORY.md` when that is clean, else kept as `.from-remote-*` next to the mirror copy, and the log gives the count. A read-only host still takes the repo's version, and first keeps the text it replaces in `.state/replaced`; so does a merge that would drop a line written here and not committed yet. One note that cannot be read no longer stops the others, and is not taken for deleted. *Upstream candidate.*
