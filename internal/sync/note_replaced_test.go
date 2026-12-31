@@ -187,7 +187,7 @@ func TestNoteReplaced(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- loop.Run(ctx) }()
-			awaitFlush(t, flushes, "startup flush")
+			awaitStart(t, flushes, done)
 			free.Store(true)
 			f.write("other.md", "another note\n")
 			awaitFlush(t, flushes, "flush after the edit")

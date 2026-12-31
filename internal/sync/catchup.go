@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -47,11 +48,21 @@ func MoveSyncedHead(repo *gitwt.Repo, from, to string) error {
 
 // headRev is HEAD's commit id; "" on an unborn branch.
 func headRev(repo *gitwt.Repo) string {
+	rev, _ := askHead(repo)
+	return rev
+}
+
+// askHead is HEAD's commit, "" on a branch without one. An error means that git
+// did not say.
+func askHead(repo *gitwt.Repo) (string, error) {
 	rev, err := repo.Run("rev-parse", "--verify", "--quiet", "HEAD")
-	if err != nil {
-		return ""
+	switch gitwt.ExitCode(err) {
+	case 0:
+		return strings.TrimSpace(rev), nil
+	case 1:
+		return "", nil
 	}
-	return strings.TrimSpace(rev)
+	return "", fmt.Errorf("%w about HEAD: %w", gitwt.ErrNoAnswer, err)
 }
 
 // loadSyncedHead reads the record; "" when there is none.
@@ -72,11 +83,16 @@ var detachedLogged atomic.Bool
 // somewhere in the middle of the user's resolution, and recording it would make
 // the commits below it look propagated when they were never copied to ~/.claude.
 func recordHead(repo *gitwt.Repo) error {
-	head := headRev(repo)
-	if head == "" || handResolving(repo) {
-		return nil
+	head, err := askHead(repo)
+	if head == "" || err != nil {
+		return err
 	}
-	if repo.HeadDetached() {
+	if on, err := operationStopped(repo); on || err != nil {
+		return err
+	}
+	if detached, err := repo.HeadDetached(); err != nil {
+		return err
+	} else if detached {
 		if !detachedLogged.Swap(true) {
 			log.Println("HEAD of the sync repo is detached: not recording what was synced until it is on a branch again (git -C ~/.claudesync checkout main)")
 		}
@@ -104,9 +120,9 @@ func recordHead(repo *gitwt.Repo) error {
 //     kept there. A Claude copy that already equals the version at HEAD (a
 //     crash before the record write) is not a change of yours.
 func (l *Loop) catchUp(repo *gitwt.Repo, roots Roots) error {
-	head := headRev(repo)
-	if head == "" {
-		return nil
+	head, err := askHead(repo)
+	if head == "" || err != nil {
+		return err
 	}
 	rec, err := loadSyncedHead(repo)
 	if err != nil {
@@ -118,7 +134,9 @@ func (l *Loop) catchUp(repo *gitwt.Repo, roots Roots) error {
 	if rec == "" {
 		return recordHead(repo)
 	}
-	if _, err := repo.Run("cat-file", "-e", rec+"^{commit}"); err != nil {
+	if _, err := repo.Run("cat-file", "-e", rec+"^{commit}"); gitwt.ExitCode(err) < 0 {
+		return fmt.Errorf("%w about the synced head: %w", gitwt.ErrNoAnswer, err)
+	} else if err != nil {
 		log.Println("synced head record names an unknown commit; starting over from HEAD")
 		return recordHead(repo)
 	}
@@ -186,17 +204,27 @@ func catchUpSkips(repo *gitwt.Repo, roots Roots, rec, head string) (map[string]b
 		if !ok || skip[p] || status == "" || !roots.owns(hash) {
 			continue
 		}
-		if status[0] != 'D' && undecryptableAt(repo, head, p) {
-			skip[p] = true // never copy ciphertext; a later re-encryption brings the file again
-			continue
+		if status[0] != 'D' {
+			if secret, err := undecryptableAt(repo, head, p); err != nil {
+				return nil, nil, err
+			} else if secret {
+				skip[p] = true // never copy ciphertext; a later re-encryption brings the file again
+				continue
+			}
 		}
 		curOK, curBytes := readIfExists(filepath.Join(roots.Claude, hash, "memory", name))
 		cur := noteText{curOK, curBytes}
-		recBytes, recOK := blobAt(repo, rec, p)
+		recBytes, recOK, err := blobAt(repo, rec, p)
+		if err != nil {
+			return nil, nil, err
+		}
 		if cur.same(noteText{recOK, recBytes}) {
 			continue
 		}
-		incoming, headOK := blobAt(repo, head, p)
+		incoming, headOK, err := blobAt(repo, head, p)
+		if err != nil {
+			return nil, nil, err
+		}
 		if cur.same(noteText{headOK, incoming}) {
 			continue // already there: the record write was missed
 		}
@@ -210,25 +238,35 @@ func catchUpSkips(repo *gitwt.Repo, roots Roots, rec, head string) (map[string]b
 }
 
 // undecryptableAt reports whether p at rev is ciphertext this host cannot read.
-func undecryptableAt(repo *gitwt.Repo, rev, p string) bool {
-	out, err := repo.Run("show", rev+":"+p)
-	if err != nil || !agecrypt.IsCiphertext([]byte(out)) {
-		return false
+func undecryptableAt(repo *gitwt.Repo, rev, p string) (bool, error) {
+	out, ok, err := showAt(repo, rev, p)
+	if err != nil || !ok || !agecrypt.IsCiphertext(out) {
+		return false, err
 	}
-	_, err = agecrypt.PlainReader(repo)([]byte(out))
-	return err != nil
+	_, err = agecrypt.PlainReader(repo)(out)
+	return err != nil, nil
 }
 
-// blobAt is the content of p at rev; false if it does not exist there.
-func blobAt(repo *gitwt.Repo, rev, p string) ([]byte, bool) {
-	out, err := repo.Run("show", rev+":"+p)
-	if err != nil {
-		return nil, false
+// blobAt is the content of p at rev; false if it does not exist there. An error
+// means that git did not say.
+func blobAt(repo *gitwt.Repo, rev, p string) ([]byte, bool, error) {
+	out, ok, err := showAt(repo, rev, p)
+	if err != nil || !ok {
+		return nil, false, err
 	}
 	// An encrypted repo stores ciphertext; the Claude tree gets plaintext.
-	plain, err := agecrypt.PlainReader(repo)([]byte(out))
+	plain, err := agecrypt.PlainReader(repo)(out)
 	if err != nil {
-		return nil, false
+		return nil, false, nil
 	}
-	return plain, true
+	return plain, true, nil
+}
+
+// showAt is p at rev as the repo stores it.
+func showAt(repo *gitwt.Repo, rev, p string) ([]byte, bool, error) {
+	out, err := repo.Run("show", rev+":"+p)
+	if gitwt.ExitCode(err) < 0 {
+		return nil, false, fmt.Errorf("%w about an earlier text: %w", gitwt.ErrNoAnswer, err)
+	}
+	return []byte(out), err == nil, nil
 }

@@ -98,7 +98,10 @@ func stageArchiveCopies(repo *gitwt.Repo, cfg config.Config) ([]archiveUnit, err
 		if !ok || shouldIgnoreFile(name) {
 			continue
 		}
-		content, ok := blobAt(repo, "HEAD", p)
+		content, ok, err := blobAt(repo, "HEAD", p)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			continue
 		}

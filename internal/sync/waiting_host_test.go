@@ -204,7 +204,7 @@ func (h *ageHost) daemon(hold func() bool) (flushes chan error, stop func()) {
 	h.t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() { done <- loop.Run(ctx) }()
-	awaitFlush(h.t, flushes, "startup flush")
+	awaitStart(h.t, flushes, done)
 	return flushes, func() {
 		h.t.Helper()
 		cancel()

@@ -1,13 +1,15 @@
 package ghguard
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/MarimerLLC/claude-utils/internal/proc"
 )
 
 // HostResolver maps an ssh host or alias to the real hostname ssh would
@@ -21,11 +23,14 @@ func ResolveSSHHost(alias string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", "-G", alias).Output()
-	if err != nil {
+	c := proc.CommandContext(ctx, "ssh", "-G", alias)
+	c.WaitDelay = time.Second
+	var out bytes.Buffer
+	c.Stdout = &out
+	if err := proc.Run(c); err != nil {
 		return "", fmt.Errorf("cannot resolve ssh host %q", alias)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out.String(), "\n") {
 		if f := strings.Fields(line); len(f) == 2 && strings.EqualFold(f[0], "hostname") {
 			return strings.ToLower(f[1]), nil
 		}

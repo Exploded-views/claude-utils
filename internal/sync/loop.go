@@ -62,6 +62,9 @@ type Loop struct {
 	ctx        context.Context // Run's ctx; housekeeping derives its timeout from it
 	expiryOnce sync.Once
 	waiting    bool // the last key check that gave an answer said keyless
+	unfinished bool // a cycle could not finish and none has compared the trees since
+	collect    bool // Once is running: record in missed what the cycle passes over
+	missed     []error
 }
 
 // errRekeyUnfinished ends a cycle on a repo whose rekey-pq is unfinished.
@@ -94,22 +97,10 @@ type recovery struct{ err error }
 // Run blocks until ctx is canceled. Returns the first fatal error or nil
 // when ctx ends. Recoverable errors (transient git failures) are logged.
 func (l *Loop) Run(ctx context.Context) error {
-	l.ctx = ctx
-	if l.Branch == "" {
-		l.Branch = "main"
+	repo, roots, err := l.prepare(ctx)
+	if err != nil {
+		return err
 	}
-	if l.Hostname == "" {
-		h, _ := os.Hostname()
-		l.Hostname = h
-	}
-
-	repo := gitwt.New(l.Cfg.SyncDir)
-	if !repo.IsRepo() {
-		return fmt.Errorf("sync dir %s is not a git repo — run `claude-memsync init` first", l.Cfg.SyncDir)
-	}
-
-	mirrorProjects := filepath.Join(l.Cfg.SyncDir, "projects")
-	roots := Roots{Claude: l.Cfg.ClaudeProjectsDir, Mirror: mirrorProjects, Owns: l.Owns}
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -137,34 +128,7 @@ func (l *Loop) Run(ctx context.Context) error {
 
 	pendingLocal := false
 
-	// Initial sync at startup: reconcile local with mirror (using manifest
-	// to detect deletes that happened while the daemon was off), then flush.
-	manifest, err := LoadManifest(l.Cfg.SyncDir)
-	if err != nil {
-		l.logln("load manifest (continuing without delete detection):", newPathGuard(l.Cfg).Err(err))
-		manifest = NewManifest()
-	}
-	// What a crash left behind is undone before Reconcile compares the trees: a
-	// stopped rebase or merge holds conflict markers, and the parked mirror
-	// copies of an unfinished park differ from the Claude ones.
-	if !l.held() && l.startCycle(repo, roots) {
-		if err := l.reconcile(roots, manifest); err != nil {
-			l.logln("initial reconcile:", newPathGuard(l.Cfg).Err(err))
-		}
-	}
-	if err := l.flush(repo, roots, true); err != nil {
-		if !alreadyLogged(err) { // already logged
-			l.logln("initial flush:", newPathGuard(l.Cfg).Err(err))
-		}
-		if l.OnFlush != nil {
-			l.OnFlush(true, err)
-		}
-	} else if l.OnFlush != nil {
-		l.OnFlush(true, nil)
-	}
-	l.noticeKeyless(repo) // a start on hold has not asked yet
-	l.refreshManifest(roots)
-	l.rebuildDistilledIndex()
+	l.firstCycle(repo, roots) // it logs and reports its own failures
 
 	for {
 		select {
@@ -193,22 +157,7 @@ func (l *Loop) Run(ctx context.Context) error {
 			l.logln("watcher error:", newPathGuard(l.Cfg).Err(err))
 
 		case <-debounce.C:
-			if l.waiting {
-				// This may be the first cycle after the admission: what was
-				// written and deleted while waiting is compared first.
-				l.pullTick(repo, roots)
-				pendingLocal = false
-				continue
-			}
-			err := l.flush(repo, roots, true)
-			if err != nil && !alreadyLogged(err) {
-				l.logln("flush (local):", newPathGuard(l.Cfg).Err(err))
-			}
-			l.refreshManifest(roots)
-			l.rebuildDistilledIndex()
-			if l.OnFlush != nil {
-				l.OnFlush(true, err)
-			}
+			l.localTick(repo, roots)
 			pendingLocal = false
 
 		case <-pullTicker.C:
@@ -218,6 +167,85 @@ func (l *Loop) Run(ctx context.Context) error {
 			l.pullTick(repo, roots)
 		}
 	}
+}
+
+// localTick is the cycle that follows edits in the Claude tree.
+func (l *Loop) localTick(repo *gitwt.Repo, roots Roots) {
+	if l.waiting || l.unfinished {
+		// This may be the first cycle after the admission, or after one that
+		// could not finish: what was written and deleted meanwhile is compared
+		// first.
+		l.pullTick(repo, roots)
+		return
+	}
+	err := l.flush(repo, roots, true)
+	if err != nil && !alreadyLogged(err) {
+		l.logln("flush (local):", newPathGuard(l.Cfg).Err(err))
+	}
+	l.refreshManifest(roots)
+	l.rebuildDistilledIndex()
+	if l.OnFlush != nil {
+		l.OnFlush(true, err)
+	}
+}
+
+// prepare fills in the defaults and opens the sync repo and the two trees.
+func (l *Loop) prepare(ctx context.Context) (*gitwt.Repo, Roots, error) {
+	l.ctx = ctx
+	if l.Branch == "" {
+		l.Branch = "main"
+	}
+	if l.Hostname == "" {
+		h, _ := os.Hostname()
+		l.Hostname = h
+	}
+
+	repo := gitwt.New(l.Cfg.SyncDir)
+	if !repo.IsRepo() {
+		return nil, Roots{}, fmt.Errorf("sync dir %s is not a git repo — run `claude-memsync init` first", l.Cfg.SyncDir)
+	}
+
+	mirrorProjects := filepath.Join(l.Cfg.SyncDir, "projects")
+	return repo, Roots{Claude: l.Cfg.ClaudeProjectsDir, Mirror: mirrorProjects, Owns: l.Owns, miss: l.miss}, nil
+}
+
+// firstCycle is the sync at startup, which is all of Once: reconcile local with
+// mirror (using manifest to detect deletes that happened while the daemon was
+// off), then flush. It returns the flush's error.
+func (l *Loop) firstCycle(repo *gitwt.Repo, roots Roots) error {
+	manifest, err := LoadManifest(l.Cfg.SyncDir)
+	if err != nil {
+		l.logln("load manifest (continuing without delete detection):", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("load manifest: %w", err))
+		manifest = NewManifest()
+	}
+	l.spendHashes(manifest)
+	// What a crash left behind is undone before Reconcile compares the trees: a
+	// stopped rebase or merge holds conflict markers, and the parked mirror
+	// copies of an unfinished park differ from the Claude ones.
+	if l.held() {
+		l.missHeld()
+	} else if !l.startCycle(repo, roots) {
+		l.miss(errors.New("the repo could not be reconciled: it may not sync now, or an earlier cycle is unfinished (see the log)"))
+	} else if err := l.reconcile(roots, manifest); err != nil {
+		l.logln("initial reconcile:", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("initial reconcile: %w", err))
+	}
+	flushErr := l.flush(repo, roots, true)
+	if flushErr != nil {
+		if !alreadyLogged(flushErr) { // already logged
+			l.logln("initial flush:", newPathGuard(l.Cfg).Err(flushErr))
+		}
+		if l.OnFlush != nil {
+			l.OnFlush(true, flushErr)
+		}
+	} else if l.OnFlush != nil {
+		l.OnFlush(true, nil)
+	}
+	l.noticeKeyless(repo) // a start on hold has not asked yet
+	l.refreshManifest(roots)
+	l.rebuildDistilledIndex()
+	return flushErr
 }
 
 // reconcile is Reconcile, except on a read-only host, where notes only flow
@@ -262,6 +290,7 @@ func (l *Loop) keyless(repo *gitwt.Repo) bool {
 	}
 	if err != nil {
 		log.Println("encryption: key check failed:", err)
+		l.miss(fmt.Errorf("encryption: key check failed: %w", err))
 	} else {
 		l.waiting = false
 	}
@@ -283,7 +312,7 @@ func (l *Loop) noticeKeyless(repo *gitwt.Repo) {
 // the synced head is not recorded, so catchUp copies the new content once the
 // host can read it.
 func (l *Loop) keylessPull(repo *gitwt.Repo) {
-	if handResolving(repo) {
+	if on, err := operationStopped(repo); on || err != nil {
 		return
 	}
 	if err := runPull(repo, l.Branch); err != nil {
@@ -336,7 +365,8 @@ func (l *Loop) takeRecovery(repo *gitwt.Repo, roots Roots) error {
 // for the flush that follows. It reports whether Reconcile may run: not while
 // a park is unfinished (the parked mirror copies are not the user's, and
 // Reconcile would merge them into the Claude tree), nor while a rebase or
-// merge is still stopped.
+// merge is still stopped, nor before catchUp has copied what the sync repo got
+// (the older Claude copies would win).
 func (l *Loop) startCycle(repo *gitwt.Repo, roots Roots) bool {
 	// flush says why when it ends the cycle; nothing may run before that.
 	if _, blocked := agecrypt.RekeyBlocksSync(repo); blocked {
@@ -356,11 +386,26 @@ func (l *Loop) startCycle(repo *gitwt.Repo, roots Roots) bool {
 	if err != nil {
 		l.logln("recover earlier cycle:", newPathGuard(l.Cfg).Err(err))
 	}
-	if parkedExists(repo) || repo.RebaseInProgress() || repo.MergeInProgress() {
-		l.logln("reconcile skipped: held-back files are still parked or a rebase/merge is unresolved; retrying next cycle")
+	if on, serr := operationStopped(repo); err != nil || on || serr != nil || parkedExists(repo) {
+		l.logln("reconcile skipped: an earlier cycle is not put in order yet (files still parked, a rebase/merge unresolved, or git gave no answer); retrying next cycle")
 		return false
 	}
+	l.unfinished = false // the edits that waited are compared now
 	return true
+}
+
+// noteUnfinished is the end of every flush. After a cycle that could not finish
+// the mirror may hold the only checked-out copy of a peer's text, so edits stay
+// in the Claude tree (see handleEvent) until startCycle has put it in order.
+// That is logged, and recorded for `status`.
+func (l *Loop) noteUnfinished(repo *gitwt.Repo, unfinished bool) {
+	if unfinished {
+		l.logln("this cycle could not finish; until one can, notes written here stay in the Claude tree and are not shared")
+		l.unfinished = true
+		markSince(unfinishedPath(repo.Dir))
+	} else if !l.unfinished {
+		_ = os.Remove(unfinishedPath(repo.Dir))
+	}
 }
 
 // pullTick is the periodic cycle: re-walk the Claude tree, then flush.
@@ -375,6 +420,7 @@ func (l *Loop) pullTick(repo *gitwt.Repo, roots Roots) {
 		l.logln("load manifest:", newPathGuard(l.Cfg).Err(err))
 		m = NewManifest()
 	}
+	m.hashes = nil // only Once uses them
 	if !l.held() && l.startCycle(repo, roots) {
 		if err := l.reconcile(roots, m); err != nil {
 			l.logln("reconcile:", newPathGuard(l.Cfg).Err(err))
@@ -516,6 +562,9 @@ func (l *Loop) handleEvent(watcher *fsnotify.Watcher, roots Roots, ev fsnotify.E
 		// tree; a Reconcile after the admission takes it from there.
 		return true, nil
 	}
+	if l.unfinished {
+		return true, nil // the same, until the trees are compared (noteUnfinished)
+	}
 
 	switch {
 	case ev.Op&(fsnotify.Create|fsnotify.Write) != 0:
@@ -549,6 +598,7 @@ func (l *Loop) handleEvent(watcher *fsnotify.Watcher, roots Roots, ev fsnotify.E
 // early — skipping the full pull/push churn that dominates idle ticks.
 func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err error) {
 	if l.held() {
+		l.missHeld()
 		return nil
 	}
 	if l.rekeyHold(repo) {
@@ -568,7 +618,10 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 	// resolving ends the cycle), before anything is staged, and then
 	// a park an earlier cycle (or a crashed run) did not finish: nothing may be
 	// committed, or parked over, while files are still away.
+	settled := true
+	defer func() { l.noteUnfinished(repo, !settled || parkedExists(repo)) }()
 	if err := l.takeRecovery(repo, roots); err != nil {
+		settled = false
 		if errors.Is(err, errHandResolving) {
 			markPaused(repo)
 			return err // already logged, once for the cycle
@@ -577,7 +630,6 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 	}
 	// The cycle's HEAD is recorded once it is reflected in the Claude tree
 	// (see catchUp). A propagate that failed leaves the older record.
-	settled := true
 	// A cycle that cannot go on says so in its result (and in .state/paused),
 	// not as a success.
 	pause := func() error {
@@ -586,17 +638,26 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		l.logln(errHandResolving)
 		return errHandResolving
 	}
+	// Without git's answer the cycle ends where it stands. Whatever is parked
+	// or stopped stays as it is, for the next cycle to put in order.
+	noAnswer := func(err error) error {
+		settled = false
+		return fmt.Errorf("the cycle ends here: %w", err)
+	}
 	defer func() {
 		if settled {
 			if rerr := recordHead(repo); rerr != nil {
 				l.logln("record synced head:", g.Err(rerr))
+				l.miss(fmt.Errorf("record synced head: %w", rerr))
 			}
 		}
 	}()
 	// The check in takeRecovery ran at the start of the cycle, which may have
 	// been long ago: the user may have started a rebase since. Staging or
 	// committing in the middle of it would corrupt it.
-	if handResolving(repo) {
+	if on, err := operationStopped(repo); err != nil {
+		return noAnswer(err)
+	} else if on {
 		return pause()
 	}
 	clearPaused(repo)
@@ -606,6 +667,10 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		// Unreviewed recipients stop commits and pushes; pulling goes on.
 		if err != nil && !errors.Is(err, agecrypt.ErrRecipientsUnreviewed) {
 			return fmt.Errorf("commit: %w", err)
+		}
+		l.miss(err)
+		if l.collect && denylistBlocks(l.Cfg) {
+			l.miss(ErrDenylistBlocked)
 		}
 	}
 
@@ -619,20 +684,32 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 	// and put back afterwards (see park.go). The deferred finish runs whatever
 	// happens below, and tries every path.
 	defer func() {
+		// Not into a rebase of ours that is still stopped: its abort resets the
+		// files. The next cycle does both, in that order.
+		if ours, serr := stoppedByMarkedPull(repo); ours || serr != nil {
+			settled = false
+			err = errors.Join(err, serr)
+			return
+		}
 		if ferr := finishParked(repo, roots); ferr != nil {
 			err = errors.Join(err, fmt.Errorf("restore held-back files: %w", ferr))
 		}
 	}()
 	// Once more right before the pull, ahead of the park, which resets files.
 	beforePullCheck(repo)
-	if handResolving(repo) {
+	if on, err := operationStopped(repo); err != nil {
+		return noAnswer(err)
+	} else if on {
 		return pause()
 	}
 	st, err := parkUncommitted(repo)
 	if err != nil {
 		return fmt.Errorf("park held-back files: %w", err)
 	}
-	preRev, _ := repo.Run("rev-parse", "HEAD")
+	preRev, err := askHead(repo)
+	if err != nil {
+		return noAnswer(err)
+	}
 	var conflictErr error
 	// The marker names the rebase for the reflog, so the next start knows a
 	// rebase found stopped is ours to abort; it stays while one is.
@@ -642,7 +719,8 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 			return err // nothing merged, nothing pushed
 		}
 		l.refused = ""
-		if repo.RebaseInProgress() && l.Cfg.ArchiveDeletes && !l.Cfg.ReadOnly {
+		stopped, serr := repo.RebaseStopped()
+		if serr == nil && stopped && l.Cfg.ArchiveDeletes && !l.Cfg.ReadOnly {
 			// Two hosts archiving one note conflict in a way that needs no
 			// decision (see archive_resolve.go); anything else stays stopped.
 			n, rerr := resolveArchiveConflicts(repo)
@@ -652,36 +730,47 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 			if rerr != nil {
 				l.logln("pull:", g.Err(rerr))
 			}
-			if !repo.RebaseInProgress() && rerr == nil {
+			if stopped, serr = repo.RebaseStopped(); serr == nil && !stopped && rerr == nil {
 				err = nil
 			}
 		}
+		if serr != nil {
+			l.logln("pull:", g.Err(err))
+			return noAnswer(serr)
+		}
 		if err == nil {
 			// resolved: the pull is done
-		} else if repo.RebaseInProgress() {
+		} else if stopped {
 			conflictErr = abortRebaseConflict(repo)
 		} else {
 			// Don't propagate first-time failure (no upstream yet); push will create it.
 			l.logln("pull:", g.Err(err))
+			l.missPull(repo, err)
 		}
 	}
 	clearPullMark(repo)
 	if errors.Is(conflictErr, errHandResolving) {
 		return pause()
 	}
-	postRev, _ := repo.Run("rev-parse", "HEAD")
+	postRev, err := askHead(repo)
+	if err != nil {
+		return noAnswer(errors.Join(conflictErr, err))
+	}
 	if conflictErr == nil && l.Cfg.ArchiveDeletes && !l.Cfg.ReadOnly && strings.TrimSpace(preRev) != strings.TrimSpace(postRev) && strings.TrimSpace(preRev) != "" {
 		// An edit that merged into an archive copy is put back (archive_repair.go).
 		n, rerr := repairEditedArchives(repo, l.Cfg, strings.TrimSpace(preRev), strings.TrimSpace(postRev))
 		if rerr != nil {
 			// Never leave a mismatched copy: back to where the cycle began.
 			if _, e := repo.Run("reset", "--hard", strings.TrimSpace(preRev)); e != nil {
+				settled = false // still pulled, and not propagated
 				rerr = errors.Join(rerr, e)
 			}
 			conflictErr = fmt.Errorf("pull: could not restore an edited archived note (%s); the pull was undone, local commits kept, nothing propagated or pushed", g.Err(rerr))
 		} else if n > 0 {
 			l.logln(fmt.Sprintf("pull: restored %d note(s) edited after they were archived (the archive copies are unchanged)", n))
-			postRev, _ = repo.Run("rev-parse", "HEAD")
+			if postRev, err = askHead(repo); err != nil {
+				return noAnswer(err)
+			}
 		}
 	}
 	if conflictErr == nil && strings.TrimSpace(preRev) != strings.TrimSpace(postRev) && strings.TrimSpace(preRev) != "" {
@@ -693,6 +782,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 			if !errors.Is(err, errPendingCiphertext) { // not a failure: the rest of the cycle goes on
 				return fmt.Errorf("propagate: %w", err)
 			}
+			l.miss(err)
 		}
 	}
 	if conflictErr != nil {
@@ -703,6 +793,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		return nil // pulled and propagated; a read-only host never pushes
 	}
 	if l.PushAllowed != nil && !l.PushAllowed() {
+		l.miss(errors.New("pushing is stopped by the private-only check; commits stay local"))
 		return nil
 	}
 	logUnreviewed(repo)
@@ -713,7 +804,7 @@ func (l *Loop) flush(repo *gitwt.Repo, roots Roots, includeLocal bool) (err erro
 		return err
 	}
 	if err := repo.Push(l.Branch); err != nil {
-		return fmt.Errorf("push: %w", err)
+		return l.pushFailed(repo, fmt.Errorf("push: %w", err))
 	}
 	return nil
 }
@@ -743,7 +834,9 @@ var beforePullCheck = func(*gitwt.Repo) {}
 // user started in the meantime makes the pull fail without touching it; that
 // is errHandResolving.
 func abortRebaseConflict(repo *gitwt.Repo) error {
-	if !stoppedByMarkedPull(repo) {
+	if ours, err := stoppedByMarkedPull(repo); err != nil {
+		return fmt.Errorf("pull: %w", err)
+	} else if !ours {
 		return errHandResolving
 	}
 	conflicted, _ := repo.UnmergedPaths()
@@ -809,24 +902,37 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 		if kept > 0 {
 			// The count only: a path may match the denylist.
 			log.Printf("propagate: %d note(s) changed here since the last sync left as they are; incoming versions, where there are any, kept as .from-remote-*", kept)
+			roots.note(fmt.Errorf("%d note(s) changed here during the pull are not shared yet", kept))
 		}
 		if pending > 0 {
 			log.Printf("propagate: %d file(s) hold ciphertext this host cannot read; left pending", pending)
 		}
 	}()
 	// before is a note at pre: the version last synced.
-	before := func(path string) func() noteText {
-		return func() noteText {
-			b, ok := blobAt(repo, pre, path)
-			return noteText{ok, b}
+	before := func(path string) func() (noteText, error) {
+		return func() (noteText, error) {
+			b, ok, err := blobAt(repo, pre, path)
+			return noteText{ok, b}, err
 		}
 	}
-	drop := func(hash, name, path string) {
-		if err := replaceNote(roots, hash, name, before(path), noteText{}); errors.Is(err, errNoteChanged) {
+	// Without git's answer all of it is done again; any other failure is this
+	// note's alone.
+	failed := func(path string, err error) error {
+		if errors.Is(err, gitwt.ErrNoAnswer) {
+			return err
+		}
+		log.Printf("propagate %s: %v", g.Path(path), g.Err(err))
+		roots.note(g.PathErr("propagate", path, err))
+		return nil
+	}
+	drop := func(hash, name, path string) error {
+		err := replaceNote(roots, hash, name, before(path), noteText{})
+		if errors.Is(err, errNoteChanged) {
 			kept++
 		} else if err != nil {
-			log.Printf("propagate %s: %v", g.Path(path), g.Err(err))
+			return failed(path, err)
 		}
+		return nil
 	}
 	for i := 0; i < len(fields); {
 		status := fields[i]
@@ -848,7 +954,9 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 		path := paths[want-1]
 		if status[0] == 'R' && !skip[paths[0]] {
 			if hash, name, ok := splitMirrorPath(paths[0]); ok && roots.owns(hash) {
-				drop(hash, name, paths[0])
+				if err := drop(hash, name, paths[0]); err != nil {
+					return err
+				}
 			}
 		}
 		if skip[path] {
@@ -860,7 +968,9 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 		}
 		switch status[0] {
 		case 'D':
-			drop(hash, name, path)
+			if err := drop(hash, name, path); err != nil {
+				return err
+			}
 		default:
 			left, err := takeIncoming(roots, hash, name, before(path))
 			if left {
@@ -869,7 +979,9 @@ func propagateChanges(repo *gitwt.Repo, roots Roots, pre, post string, skip map[
 			if errors.Is(err, ErrCiphertext) {
 				pending++
 			} else if err != nil {
-				log.Printf("propagate %s: %v", g.Path(path), g.Err(err))
+				if err := failed(path, err); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -922,10 +1034,15 @@ func (l *Loop) refreshManifest(roots Roots) {
 	m, err := BuildFromClaudeTreeOwned(roots.Claude, roots.Owns)
 	if err != nil {
 		l.logln("build manifest:", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("build manifest: %w", err))
 		return
+	}
+	if l.collect || l.unfinished {
+		l.keepVanished(m, roots)
 	}
 	if err := m.Save(l.Cfg.SyncDir); err != nil {
 		l.logln("save manifest:", newPathGuard(l.Cfg).Err(err))
+		l.miss(fmt.Errorf("save manifest: %w", err))
 	}
 }
 

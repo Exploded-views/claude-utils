@@ -444,10 +444,21 @@ func (c *walkCache) candidatesLarge(folder string) ([]string, bool) {
 // them read the one config of the containing repository. ok is false when dir
 // is not in a work tree or git could not answer; url "" means no origin.
 func remoteURL(dir string) (url string, ok bool) {
-	git := func(args ...string) (string, error) { return gitOut(dir, args...) }
+	url, ok, _ = remoteURLTimed(dir)
+	return url, ok
+}
+
+// remoteURLTimed is remoteURL that also says whether git ran out of time, which
+// the two other results cannot tell from "no remote" or "not a checkout".
+func remoteURLTimed(dir string) (url string, ok, late bool) {
+	git := func(args ...string) (string, error) {
+		out, err := gitOut(dir, args...)
+		late = late || errors.Is(err, errGitTimeout)
+		return out, err
+	}
 	k := directInside(dir)
 	if k == directNo && gone(dir) {
-		return "", false // git -C cannot enter it either: no process needed
+		return "", false, late // git -C cannot enter it either: no process needed
 	}
 	switch k {
 	case directYes:
@@ -457,23 +468,23 @@ func remoteURL(dir string) (url string, ok bool) {
 		// been walked along the wrong path (a symlinked ancestor), so only git
 		// may say a directory is not a checkout.
 		if in, err := git("rev-parse", "--is-inside-work-tree"); err != nil || in != "true" {
-			return "", false
+			return "", false, late
 		}
 		// The shared config holds the remote; this also proves a worktree's
 		// common dir resolves.
 		if _, err := git("rev-parse", "--git-common-dir"); err != nil {
-			return "", false
+			return "", false, late
 		}
 	}
 	u, err := git("remote", "get-url", "origin")
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return "", true // no such remote
+			return "", true, late // no such remote
 		}
-		return "", false
+		return "", false, late
 	}
-	return u, true
+	return u, true, late
 }
 
 // gone reports that dir does not exist (git -C cannot enter it).
@@ -501,7 +512,7 @@ func SetGitTimeoutForTest(d time.Duration) (restore func()) {
 	return func() { gitTimeout = prev }
 }
 
-// errGitTimeout is what a call that ran out of time returns: not an exit
+// errGitTimeout is what a call that ran out of time or was killed returns: not an exit
 // status, so it never reads as "git said no".
 var errGitTimeout = errors.New("git timed out")
 
@@ -517,58 +528,75 @@ func gitOut(dir string, args ...string) (string, error) {
 	var out bytes.Buffer
 	c.Stdout = &out
 	err := proc.Run(c)
-	if err != nil && ctx.Err() != nil {
+	if err != nil && (ctx.Err() != nil || gitwt.ExitCode(err) < 0) {
 		err = errGitTimeout
 	}
 	return strings.TrimSpace(out.String()), err
 }
 
 // sshHostname asks ssh which real host an alias stands for (ssh -G reads the
-// user's ssh config and does not connect). "" when it cannot say.
-func sshHostname(host string) string {
+// user's ssh config and does not connect). "" when it cannot say, and an error
+// when it was not given the time to, or was killed.
+func sshHostname(host string) (string, error) {
 	if host == "" || strings.HasPrefix(host, "-") {
-		return "" // would be read as an ssh option
+		return "", nil // would be read as an ssh option
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", "-G", "--", host).Output()
-	if err != nil {
-		return ""
+	c := proc.CommandContext(ctx, "ssh", "-G", "--", host)
+	c.WaitDelay = time.Second
+	var out bytes.Buffer
+	c.Stdout = &out
+	if err := proc.Run(c); err != nil {
+		var ee *exec.ExitError
+		if ctx.Err() != nil || proc.Stopped() || errors.As(err, &ee) && ee.ExitCode() < 0 {
+			return "", errors.New("ssh did not answer in time")
+		}
+		return "", nil
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out.String(), "\n") {
 		if f := strings.Fields(line); len(f) == 2 && strings.EqualFold(f[0], "hostname") {
-			return f[1]
+			return f[1], nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // rewriteSSHHost replaces the host of an ssh or scp-style URL by what lookup
 // says it really is, so an alias from ssh config gives the key of the real host.
-func rewriteSSHHost(raw string, lookup func(string) string) string {
+// An error is lookup's.
+func rewriteSSHHost(raw string, lookup func(string) (string, error)) (string, error) {
 	if lookup == nil {
-		return raw
+		return raw, nil
 	}
 	if strings.Contains(raw, "://") {
 		u, err := url.Parse(raw)
 		if err != nil || (u.Scheme != "ssh" && u.Scheme != "git+ssh" && u.Scheme != "ssh+git") {
-			return raw
+			return raw, nil
 		}
-		if real := lookup(u.Hostname()); real != "" && real != u.Hostname() {
+		real, err := lookup(u.Hostname())
+		if err != nil {
+			return "", err
+		}
+		if real != "" && real != u.Hostname() {
 			if p := u.Port(); p != "" {
 				u.Host = real + ":" + p
 			} else {
 				u.Host = real
 			}
-			return u.String()
+			return u.String(), nil
 		}
-		return raw
+		return raw, nil
 	}
 	if m := scpLike.FindStringSubmatchIndex(raw); m != nil && !(len(raw) > 1 && raw[1] == ':' && isLetter(raw[0])) {
 		host := raw[m[2]:m[3]]
-		if real := lookup(host); real != "" && real != host {
-			return raw[:m[2]] + real + raw[m[3]:]
+		real, err := lookup(host)
+		if err != nil {
+			return "", err
+		}
+		if real != "" && real != host {
+			return raw[:m[2]] + real + raw[m[3]:], nil
 		}
 	}
-	return raw
+	return raw, nil
 }

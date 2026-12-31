@@ -181,7 +181,7 @@ func withSyncLocksStopping(stderr io.Writer, syncDirs []string, fn func() error)
 					fmt.Fprintln(stderr, "interrupted: finishing this change, then restarting the service (press again to restart now)")
 					continue
 				}
-				proc.KillAll() // git leads its own group: Ctrl-C no longer reaches it
+				proc.KillAll() // git has no group of its own here (Ctrl-C reaches it too): end what still runs
 				restart()
 				exitFn(130)
 				return
