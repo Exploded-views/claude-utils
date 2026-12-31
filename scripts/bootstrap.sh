@@ -993,6 +993,9 @@ validate_flags() {
     [1-8]) ;;
     *) udie "--jobs must be an integer from 1 to 8 (got '$JOBS')" ;;
   esac
+  re='^ *[0-9]+( +[0-9]+)* *$'
+  [ -z "${BOOTSTRAP_RETRY_WAITS:-}" ] || [[ $BOOTSTRAP_RETRY_WAITS =~ $re ]] ||
+    udie "BOOTSTRAP_RETRY_WAITS must be whole seconds with spaces between them, like '5 15' (got '$BOOTSTRAP_RETRY_WAITS')"
   for v in "$ORG_TOKEN_FILE" "$ORG_TOKEN_CMD" "$ORG_APP"; do [ -z "$v" ] || n_tok=$((n_tok + 1)); done
   [ "$n_tok" -le 1 ] || udie "give only one of --org-token-file, --org-token-cmd or --org-app"
   [ "$n_tok" -eq 1 ] || udie "--org-token-file <path>, --org-token-cmd \"<argv>\" or --org-app <name> is required: every org operation uses that token, never the ambient gh login"
@@ -2024,20 +2027,64 @@ token_hint() {
   fi
 }
 
+# passing_error <gh output>: an error that goes away by itself: GitHub's "Something went wrong", a 5xx, a
+# connection that broke or ran out of time. Never a refusal (any HTTP 4xx) and never a rate limit, which
+# asking again soon makes worse. No pattern may match a repo's or an owner's name, which the text can hold.
+passing_error() {
+  if printf '%s' "$1" | grep -qiE 'HTTP 4[0-9][0-9]|rate limit'; then return 1; fi
+  printf '%s' "$1" | grep -qiE 'something went wrong while executing|(HTTP|status code:) 50[0234]|(i/o|handshake) timeout|timeout awaiting|\.timeout exceeded|deadline exceeded|timed out|connection (reset|refused)|unexpected EOF|: EOF$|error connecting to'
+}
+
+# The seconds to wait after a passing error: a create is tried once for each number, a look once more.
+RETRY_WAITS="${BOOTSTRAP_RETRY_WAITS:-5 15}"
+
+# repo_there <name>: 0 when the repo exists, 1 when GitHub says that it doesn't. After a passing error it
+# looks again; without an answer it stops the run, so "no answer" is never taken for "not there".
+repo_there() {
+  local out w
+  for w in $RETRY_WAITS ""; do
+    if out="$(org_gh api "repos/$ORG/$1" 2>&1)"; then return 0; fi
+    if ! passing_error "$out"; then
+      if printf '%s' "$out" | grep -q 'HTTP 404'; then return 1; fi
+      break
+    fi
+    [ -z "$w" ] || sleep "$w"
+  done
+  die "cannot look up $ORG/$1: $out $(token_hint "$out")"
+}
+
+# repo_make <name>: create it. After a passing error it first looks whether the repo is there, because the
+# create may have gone through and only its answer was lost; only when GitHub says no is it made again.
+repo_make() {
+  local out w tries=0
+  for w in $RETRY_WAITS; do
+    printf '  $ gh repo create %s --private\n' "$ORG/$1"
+    if out="$(org_gh repo create "$ORG/$1" --private 2>&1)"; then
+      [ -z "$out" ] || printf '%s\n' "$out"
+      return 0
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -eq 1 ] && ! passing_error "$out"; then
+      die "cannot create $ORG/$1: $out $(token_hint "$out")
+  Once the reason is put right it is safe to run the same command again."
+    fi
+    printf '%s\n' "$out" >&2
+    say "  the create failed; looking in $w s whether $1 is there all the same"
+    sleep "$w"
+    if repo_there "$1"; then say "  $1 is there: the create had gone through"; return 0; fi
+  done
+  die "cannot create $ORG/$1: $tries tries failed, and GitHub does not show it to this token: $out
+  It is safe to run the same command again later."
+}
+
 repo_ensure_job() { # index
-  local i="$1" name out
+  local i="$1" name
   name="${R_NAMES[$i]}"
   guard repo_name_ok "$name"
   if [ "$DRY_RUN" -eq 1 ]; then
     say "  would check $ORG/$name, create it with --private if missing, and verify private=true"
   else
-    if out="$(org_gh api "repos/$ORG/$name" 2>&1)"; then
-      say "  $name exists"
-    elif printf '%s' "$out" | grep -qiE 'not found|404'; then
-      run org_gh repo create "$ORG/$name" --private
-    else
-      die "cannot look up $ORG/$name: $out $(token_hint "$out")"
-    fi
+    if repo_there "$name"; then say "  $name exists"; else repo_make "$name"; fi
     check_private "$name"
     say "  $name is private"
   fi

@@ -41,6 +41,20 @@ bad()     { FAIL=$((FAIL + 1)); printf 'FAIL    %s\n' "$1"; }
 pending() { PENDING=$((PENDING + 1)); printf 'PENDING %s\n' "$1"; }
 check()   { if "${@:2}"; then ok "$1"; else bad "$1"; fi; }
 
+# A service in the foreground for so many seconds. Stopped by timeout it leaves
+# exit status 124; any other one means that it ended by itself.
+service_run() { # seconds logfile command...
+  SVC_LOG="$2" SVC_RC=0 SVC_FAIL="$FAIL"
+  timeout "$1" "${@:3}" >"$2" 2>&1 || SVC_RC=$?
+}
+# After the checks of that service: its exit status and last lines, if it ended
+# by itself or one of the checks failed.
+service_words() {
+  if [ "$SVC_RC" -eq 124 ] && [ "$FAIL" -eq "$SVC_FAIL" ]; then return 0; fi
+  echo "the service's exit status: $SVC_RC (124: it ran until the test stopped it); its last lines:"
+  tail -n 20 "$SVC_LOG" | sed 's/^/    /'
+}
+
 # --- the real binary ---------------------------------------------------------
 REAL="$BASE/real"; mkdir -p "$REAL"
 if [ -n "${MEMSYNC_BIN:-}" ] && [ -n "${MEMMERGE_BIN:-}" ]; then
@@ -97,6 +111,11 @@ case "$1" in
       echo "gh: This repository is empty. (HTTP 404)" >&2; exit 1 ;;
     esac
     f="$S/$(basename "$2").json"
+    # STUB_LOOK_ERR=<text>: the first STUB_LOOK_N (1) looks at a repo end with this error
+    if [ -n "${STUB_LOOK_ERR:-}" ]; then
+      echo look >>"$f.looks"
+      [ "$(wc -l <"$f.looks")" -gt "${STUB_LOOK_N:-1}" ] || { echo "$STUB_LOOK_ERR" >&2; exit 1; }
+    fi
     [ -f "$f" ] && { cat "$f"; exit 0; }
     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   repo)
@@ -107,6 +126,17 @@ case "$1" in
         # STUB_SWAP_TOKEN=<file>: the org token file is replaced by a symlink mid-run (it is no longer a plain file of ours)
         if [ -n "${STUB_SWAP_TOKEN:-}" ]; then rm -f "$STUB_SWAP_TOKEN"; ln -s "$STUB_SWAP_TO" "$STUB_SWAP_TOKEN"; fi
         case "$name" in "${STUB_SLOW:-/}") sleep 2 ;; esac   # a slow repo: output order must not follow finish order
+        # STUB_CREATE_ERR=<text>: the first STUB_CREATE_N (1) creates of a repo end with this error;
+        # STUB_CREATE_MADE=1: the repo was made all the same, only the answer was lost;
+        # STUB_CREATE_ERR2=<text>: the error from the second create on
+        if [ -n "${STUB_CREATE_ERR:-}" ]; then
+          echo create >>"$S/$name.creates"
+          if [ "$(wc -l <"$S/$name.creates")" -le "${STUB_CREATE_N:-1}" ]; then
+            [ "${STUB_CREATE_MADE:-0}" = 0 ] || echo '{"private": true, "visibility": "private"}' >"$S/$name.json"
+            if [ "$(wc -l <"$S/$name.creates")" -gt 1 ]; then echo "${STUB_CREATE_ERR2:-$STUB_CREATE_ERR}" >&2; exit 1; fi
+            echo "$STUB_CREATE_ERR" >&2; exit 1
+          fi
+        fi
         if [ "${STUB_PUBLIC:-0}" = 1 ]; then
           echo '{"private": false, "visibility": "public"}' >"$S/$name.json"
         else
@@ -1018,6 +1048,54 @@ rundoc crewkit\ real
 check "crewkit prompt: real run succeeds and installs the extracted binaries into the version dir" bash -c "[ $RC -eq 0 ] && [ -x '$H/.local/bin/claude-memsync' ] && readlink '$H/.local/bin/claude-memsync' | grep -q '/lib/claude-memsync/v' && [ ! -e '$H/.local/src/claude-utils-$SHA' ]"
 check "crewkit prompt: no go build, token file deleted" bash -c "[ ! -e '$STUB_DIR/go.log' ] && [ ! -e '$TF' ]"
 
+# ============================ passing GitHub errors =============================
+echo "--- a GitHub error that passes while a repo is looked up or made"
+export BOOTSTRAP_RETRY_WAITS="0 0"
+WRONG="GraphQL: Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug."
+creates() { grep -c 'repo create' "$STUB_DIR/gh.log" || true; }
+homelab() { runboot --host testhost --role homelab --yes; }
+newhome gp1
+# GitHub sends this error without a word of a timeout too.
+STUB_CREATE_ERR="GraphQL: Something went wrong while executing your query. Please include 0A1B:2C3D:4E5F when reporting this issue." homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a create that fails once with a passing error is made again, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 2 ]"
+newhome gp2
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_MADE=1 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a create whose answer was lost is not made a second time: the repo is found and used" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp3
+STUB_CREATE_ERR="$WRONG" STUB_CREATE_N=9 homelab
+check "a create that goes on failing is given up after the second time, before any key; the end says that a rerun is safe" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 2 ] && [ ! -e '$H/.ssh/mem-infra-homelab_ed25519' ] && grep -q 'Something went wrong' <<<\"\$1\" && grep -q 'safe to run the same command again' <<<\"\$1\"" _ "$OUT"
+newhome gp4
+STUB_CREATE_ERR="HTTP 403: secondary rate limit; the request timed out" homelab
+check "a refusal is final, whatever else its text says: one create" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 1 ] && grep -q 'secondary rate limit' <<<\"\$1\"" _ "$OUT"
+newhome gp5
+STUB_LOOK_ERR="HTTP 503: Service Unavailable" homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a look that fails once with a passing error is made again, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp6
+STUB_LOOK_ERR="HTTP 502: Bad Gateway (request 14041)" STUB_LOOK_N=9 homelab
+check "no answer to the look is never taken for a missing repo: nothing is made" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 0 ] && grep -q 'cannot look up' <<<\"\$1\"" _ "$OUT"
+newhome gp7
+# GitHub shows the new repo only after the second create, which it refuses because the name is taken.
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_MADE=1 STUB_CREATE_N=9 STUB_CREATE_ERR2="GraphQL: Name already exists on this account (createRepository)" STUB_LOOK_ERR="gh: Not Found (HTTP 404)" STUB_LOOK_N=2 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a repo that GitHub shows late is found after the second create, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(grep -c 'mem-infra-homelab --private' "$STUB_DIR/gh.log") -eq 2 ] && grep -q 'the create had gone through' <<<\"\$1\"" _ "$OUT"
+newhome gp8
+STUB_CREATE_ERR='Post "https://api.github.com/graphql": EOF' STUB_CREATE_MADE=1 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a connection closed before the answer to the create: the repo is found and used" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp9
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_N=9 STUB_CREATE_ERR2="GraphQL: Name already exists on this account (createRepository)" homelab
+check "a create given up does not claim that the repo is not there, and ends with GitHub's last answer" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 2 ] && grep -q 'GitHub does not show it to this token: GraphQL: Name already exists' <<<\"\$1\"" _ "$OUT"
+gpw=0
+for w in soon "5 -1" " "; do
+  gpw=$((gpw + 1)); newhome "gpw$gpw"
+  BOOTSTRAP_RETRY_WAITS="$w" homelab
+  check "waits that are not whole seconds are refused before anything is made (BOOTSTRAP_RETRY_WAITS='$w')" bash -c "[ $RC -eq 2 ] && grep -q 'BOOTSTRAP_RETRY_WAITS' <<<\"\$1\" && ! grep -qs 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
+done
+unset BOOTSTRAP_RETRY_WAITS
+
 quick_exit
 
 # ============================ homelab ==========================================
@@ -1697,7 +1775,7 @@ STUB_JOINREQ_ALREADY=2 runboot --host testhost --role homelab --yes
 check "a line that merely contains the already-a-recipient words is not taken for the real message" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -q 'printed no .fingerprint'" _ "$OUT"
 newhome an2
 ORGARGS=(--org-token-cmd "secret-tool read vault://vault/item/field")
-STUB_401=2 BOOTSTRAP_TOKEN_AGE_BONUS=3600 runboot --host testhost --role homelab --yes
+STUB_401=2 BOOTSTRAP_RETRY_WAITS="0 0" BOOTSTRAP_TOKEN_AGE_BONUS=3600 runboot --host testhost --role homelab --yes
 ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "a failure that merely contains 401 inside another number (port 4010) is not an expired token" bash -c "[ $RC -ne 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'probably expired'" _ "$OUT"
 
@@ -2118,11 +2196,12 @@ done
 # it lands on origin as hybrid ciphertext that decrypts back.
 echo "--- rekey-pq --all: the restarted daemon syncs a new note as hybrid ciphertext"
 printf 'written after the rekey\n' >"$RKC/-p1/memory/after-rekey.md"
-HOME="$H" GIT_CONFIG_NOSYSTEM=1 timeout 25 "$REAL/claude-memsync" run -config "$H/.claudesync.d/alpha/config.json" -skip-quiet-window >"$BASE/rk-run.log" 2>&1 || true
+HOME="$H" GIT_CONFIG_NOSYSTEM=1 service_run 25 "$BASE/rk-run.log" "$REAL/claude-memsync" run -config "$H/.claudesync.d/alpha/config.json" -skip-quiet-window
 RKN="projects/-p1/memory/after-rekey.md"
 check "rekey: the new note reached origin" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file -e main:$RKN"
 check "rekey: ... as hybrid-only ciphertext" bash -c "b=\$(git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN | head -c 600); printf '%s' \"\$b\" | grep -aq -- '-> mlkem768x25519' && ! printf '%s' \"\$b\" | grep -aq -- '-> X25519'"
 check "rekey: ... which decrypts to the note" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN >'$BASE/rk-new.blob' && [ \"\$(cd '$H/.claudesync.d/alpha' && HOME='$H' '$REAL/claude-memsync' age-textconv '$BASE/rk-new.blob')\" = 'written after the rekey' ]"
+service_words
 check "rekey: the notes read back byte for byte" bash -c "diff <(cat '$RKC/-p1/memory/two.md') '$H/.claudesync.d/alpha/projects/-p1/memory/two.md'"
 
 # An upgrade: a second build is bootstrapped over the first and the daemon
@@ -2172,9 +2251,10 @@ else
   check "upgrade: second bootstrap exits 0" [ "$RC" -eq 0 ]
   check "upgrade: status warns that the filters run the old build" bash -c "printf '%s' \"\$1\" | grep -q 'harness-A'" _ "$OUT"
   # The daemon's start-up refresh (a foreground run, stopped once it is up).
-  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" timeout 10 "$UPD/realB/claude-memsync" run --skip-quiet-window >"$UPD/run.log" 2>&1 || true
+  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" service_run 10 "$UPD/run.log" "$UPD/realB/claude-memsync" run --skip-quiet-window
   check "upgrade: the restarted daemon repoints the filter at build B" bash -c "git -C '$SYNC' config --get filter.memage.process | grep -q '$UPD/realB/claude-memsync'"
   check "upgrade: the merge drivers follow" bash -c "git -C '$SYNC' config --get merge.memtext.driver | grep -q '$UPD/realB/claude-memmerge'"
+  service_words
   # After the upgrade a commit and a sync must work end to end through the new
   # build's filter, against recipients that carry "# host:" labels.
   check "upgrade: the recipients file carries a host label" bash -c "grep -q '# host:testhost' '$SYNC/.age-recipients'"
@@ -2188,13 +2268,14 @@ else
   FOLD="$(printf '%s' "$H" | sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$H/.claude/projects/$FOLD/memory"
   printf 'synced by the upgraded daemon\n' >"$H/.claude/projects/$FOLD/memory/daemon.md"
-  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" timeout 25 "$UPD/realB/claude-memsync" run --skip-quiet-window >"$UPD/run2.log" 2>&1 || true
+  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" service_run 25 "$UPD/run2.log" "$UPD/realB/claude-memsync" run --skip-quiet-window
   check "upgrade: the daemon on build B syncs a new note to the remote as ciphertext" bash -c "
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file -e main:projects/$FOLD/memory/daemon.md &&
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file blob main:projects/$FOLD/memory/daemon.md | head -c 40 | grep -aq 'age-encryption.org'"
   check "upgrade: ... which decrypts back to the note" bash -c "
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file blob main:projects/$FOLD/memory/daemon.md >'$UPD/daemon.blob' &&
     [ \"\$(cd '$SYNC' && '$UPD/realB/claude-memsync' age-textconv '$UPD/daemon.blob')\" = 'synced by the upgraded daemon' ]"
+  service_words
   unset HROOT REAL_RUN
 fi
 
