@@ -52,7 +52,7 @@ service_run() { # seconds logfile command...
 service_words() {
   if [ "$SVC_RC" -eq 124 ] && [ "$FAIL" -eq "$SVC_FAIL" ]; then return 0; fi
   echo "the service's exit status: $SVC_RC (124: it ran until the test stopped it); its last lines:"
-  tail -n 20 "$SVC_LOG" | sed 's/^/    /'
+  tail -n 20 "$SVC_LOG" | sed 's/^/    /' || true
 }
 
 # --- the real binary ---------------------------------------------------------
@@ -1572,16 +1572,17 @@ check "an unknown --project name is an error that lists the known names, and not
 pjrun --skip-project nosuch
 check "an unknown --skip-project name is an error too" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\"" _ "$OUT"
 selected() { # selected skipped: what the plan says was chosen, to the end of the line
-  [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "  selected projects: $1" && printf '%s\n' "$OUT" | grep -qx "  skipped by choice: $2"
+  [ "$RC" -eq 0 ] && grep -qx "  selected projects: $1" <<<"$OUT" && grep -qx "  skipped by choice: $2" <<<"$OUT"
 }
+pjhome sel6 alpha beta gamma
 pjrun --dry-run --project alpha --project beta --skip-project beta
-check "--project with --skip-project: the named ones, less the skipped one" selected alpha beta
+check "--project with --skip-project: the named ones, less the skipped one" selected alpha "beta gamma"
 pjrun --dry-run --skip-project Beta --project alpha --project beta
-check "--skip-project before --project, in another case: the same choice" selected alpha beta
+check "--skip-project before --project, in another case: the same choice" selected alpha "beta gamma"
 pjrun --dry-run --project alpha --skip-project beta
-check "--skip-project of a project that --project does not name: no error, it stays out" selected alpha beta
+check "--skip-project of a project that --project does not name: no error, it stays out" selected alpha "beta gamma"
 pjrun --dry-run --project alpha --skip-project alpha
-check "one name in both flags: --skip-project wins" selected none "alpha beta"
+check "one name in both flags: --skip-project wins" selected none "alpha beta gamma"
 pjrun --project alpha --skip-project nosuch
 check "both flags, one name unknown: an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --project Alpha --dry-run
@@ -1589,7 +1590,7 @@ check "project names match case-insensitively, as repo names are lowercased" bas
 pjhome sel5 alpha beta gamma
 pjrun --project alpha --project beta --skip-project beta
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -8
-check "both flags (real run): only what is named and not skipped gets a repo, a key, a sync dir and a route" bash -c "[ $RC -eq 0 ] && [ \"$(created)\" = 'mem-project-alpha mem-project-code-workspace ' ] && [ \"$(routed)\" = 'alpha' ] && [ ! -e '$H/.ssh/mem-project-beta_ed25519' ] && [ ! -e '$H/.claudesync.d/project-beta' ]"
+check "both flags (real run): only what is named and not skipped gets a repo, a key, a sync dir and a route" bash -c "[ $RC -eq 0 ] && [ \"$(created)\" = 'mem-project-alpha mem-project-code-workspace ' ] && [ \"$(routed)\" = 'alpha' ] && [ -e '$H/.ssh/mem-project-alpha_ed25519' ] && [ -e '$H/.claudesync.d/project-alpha' ] && [ ! -e '$H/.ssh/mem-project-beta_ed25519' ] && [ ! -e '$H/.claudesync.d/project-beta' ] && [ ! -e '$H/.ssh/mem-project-gamma_ed25519' ] && [ ! -e '$H/.claudesync.d/project-gamma' ]"
 
 echo "--- the dry run's plan says for every repo what would happen to it"
 planline() { printf '%s\n' "$OUT" | sed -n '/repos (private, in/,/deploy keys/p' | grep "^    $1 "; }
@@ -1600,7 +1601,7 @@ repostate() { # name [file...]: the repo exists; with files, they are its root l
   [ $# -gt 0 ] || return 0
   { printf '['; for f in "$@"; do printf '%s{"name": "%s"}' "$sep" "$f"; sep=", "; done; printf ']\n'; } >"$STUB_DIR/ghstate/$n.contents"
 }
-pjhome lbl alpha beta gamma delta epsilon zeta eta theta iota kappa
+pjhome lbl alpha beta gamma delta epsilon zeta eta theta iota kappa lambda
 repostate mem-personal .age-recipients .gitattributes .gitignore projects
 repostate mem-project-epsilon .age-recipients .gitattributes .gitignore
 repostate mem-project-zeta .age-recipients projects
@@ -1608,11 +1609,13 @@ echo '{"private": false, "visibility": "public"}' >"$STUB_DIR/ghstate/mem-projec
 repostate mem-project-eta; echo 'no list' >"$STUB_DIR/ghstate/mem-project-eta.contents"
 repostate mem-project-theta .age-recipients .gitattributes .gitignore
 repostate mem-project-kappa .age-recipients .gitattributes .gitignore joins
+repostate mem-project-lambda .age-recipients projects
 repostate mem-project-beta
 repostate mem-project-gamma .age-recipients .gitattributes .gitignore
 repostate mem-project-delta README.md
 mkdir -p "$H/.local/state/claude-memsync-bootstrap"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-epsilon"
 : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-iota"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-theta"
+: >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-lambda"
 mkdir -p "$H/.claudesync.d/project-epsilon" "$H/.claudesync.d/project-iota"
 ORGARGS=(--org-token-cmd "secret-tool read x"); pjrun --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -8
@@ -1624,8 +1627,9 @@ check "a repo with files and no recipient list: will fail" planned mem-project-d
 check "a repo this script has set up on this host: already set up" planned mem-project-epsilon "already set up"
 check "a repo that is not private: will fail, whatever it holds" planned mem-project-zeta "will fail: it is not private"
 check "a file list that is no list: not checked" planned mem-project-eta "not checked"
-check "a repo whose set-up here was interrupted: would try again, not 'another host'" planned mem-project-theta "would try again"
-check "a repo that was set up here and is gone: likely to fail, not 'already set up'" planned mem-project-iota "likely to fail"
+check "a repo whose set-up here did not finish: the reason stays, and the line says that the host may be this one" planned mem-project-theta "likely to fail: another host set it up but has pushed no notes yet (an earlier run here did not finish, so that host may be this one)"
+check "a repo with notes whose set-up here did not finish: would join, and the line says so" planned mem-project-lambda "would join: a member host has to accept (an earlier run here did not finish)"
+check "a repo that was set up here and is gone: would create it again, then likely fail" planned mem-project-iota "would create it again, then likely fail: it was set up on this host"
 check "join requests are not notes: likely to fail" planned mem-project-kappa "likely to fail"
 check "the plan does not print the org token, nor pass it as an argument" bash -c "! printf '%s\n' \"\$1\" | grep -qF -- '$ORGTOK' && ! grep -qF -- '$ORGTOK' '$STUB_DIR/gh.log'" _ "$OUT"
 check "no line of a dry run's plan says 'created if missing'" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'created if missing'" _ "$OUT"
@@ -2263,8 +2267,8 @@ RKN="projects/-p1/memory/after-rekey.md"
 check "rekey: the new note reached origin" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file -e main:$RKN"
 check "rekey: ... as hybrid-only ciphertext" bash -c "b=\$(git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN | head -c 600); printf '%s' \"\$b\" | grep -aq -- '-> mlkem768x25519' && ! printf '%s' \"\$b\" | grep -aq -- '-> X25519'"
 check "rekey: ... which decrypts to the note" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN >'$BASE/rk-new.blob' && [ \"\$(cd '$H/.claudesync.d/alpha' && HOME='$H' '$REAL/claude-memsync' age-textconv '$BASE/rk-new.blob')\" = 'written after the rekey' ]"
-service_words
 check "rekey: the notes read back byte for byte" bash -c "diff <(cat '$RKC/-p1/memory/two.md') '$H/.claudesync.d/alpha/projects/-p1/memory/two.md'"
+service_words
 
 # An upgrade: a second build is bootstrapped over the first and the daemon
 # restarts. git runs whatever program the clone's config names, so the filters
