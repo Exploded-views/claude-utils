@@ -88,6 +88,14 @@ case "$1" in
     # STUB_401=1: the token has expired
     if [ "${STUB_401:-0}" = 1 ]; then echo "HTTP 401: Bad credentials" >&2; exit 1; fi
     if [ "${STUB_401:-0}" = 2 ]; then echo "error: connection reset by peer, port 4010" >&2; exit 1; fi
+    if [ "${STUB_401:-0}" = 3 ]; then echo "gh: API rate limit exceeded for user ID 140455. (HTTP 403)" >&2; exit 1; fi
+    # repos/<org>/<name>/contents: the root listing in <name>.contents; an empty repo answers 404 with its own text
+    case "$2" in repos/*/*/contents)
+      n="${2%/contents}"; n="${n##*/}"
+      [ "${STUB_NO_CONTENTS:-0}" = 1 ] && { echo "gh: Resource not accessible by personal access token (HTTP 403)" >&2; exit 1; }
+      [ -f "$S/$n.contents" ] && { cat "$S/$n.contents"; exit 0; }
+      echo "gh: This repository is empty. (HTTP 404)" >&2; exit 1 ;;
+    esac
     f="$S/$(basename "$2").json"
     [ -f "$f" ] && { cat "$f"; exit 0; }
     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -410,24 +418,37 @@ check "go too old: nothing was changed" untouched
 
 # ============================ pause for a missing check key ====================
 echo "--- missing check key: exit 3 (paused, needs a human), exact instructions, nothing changed"
-for mode in --dry-run --yes; do
-  newhome pause
-  NOKEY="$H/.config/claude-memsync/memsync-check.pem"
-  ORGARGS=()
-  runboot --host testhost --role homelab "$mode" --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem" \
-    --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
-  ORGARGS=(--org-token-file "$BASE/orgtoken")
-  check "missing check key ($mode): exit 3" [ "$RC" -eq 3 ]
-  check "missing check key ($mode): the UI path, step by step" bash -c "printf '%s\n' \"\$1\" | grep -qF 'GitHub > Settings > Developer settings > GitHub Apps > memsync-check' && printf '%s\n' \"\$1\" | grep -qF '\"Generate a private key\"'" _ "$OUT"
-  check "missing check key ($mode): copy to the path, chmod 600, delete the download, rerun" bash -c "printf '%s\n' \"\$1\" | grep -qF 'copy the downloaded .pem to $NOKEY' && printf '%s\n' \"\$1\" | grep -qF 'chmod 600 $NOKEY' && printf '%s\n' \"\$1\" | grep -qi 'delete the download' && printf '%s\n' \"\$1\" | grep -qi 'rerun the same command'" _ "$OUT"
-  check "missing check key ($mode): nothing was changed, no gh call, no apps.json" untouched
-done
+newhome pause
+NOKEY="$H/.config/claude-memsync/memsync-check.pem"
+ORGARGS=()
+runboot --host testhost --role homelab --yes --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem" \
+  --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+ORGARGS=(--org-token-file "$BASE/orgtoken")
+check "missing check key: exit 3" [ "$RC" -eq 3 ]
+check "missing check key: the UI path, step by step" bash -c "printf '%s\n' \"\$1\" | grep -qF 'GitHub > Settings > Developer settings > GitHub Apps > memsync-check' && printf '%s\n' \"\$1\" | grep -qF '\"Generate a private key\"'" _ "$OUT"
+check "missing check key: copy to the path, chmod 600, delete the download, rerun" bash -c "printf '%s\n' \"\$1\" | grep -qF 'copy the downloaded .pem to $NOKEY' && printf '%s\n' \"\$1\" | grep -qF 'chmod 600 $NOKEY' && printf '%s\n' \"\$1\" | grep -qi 'delete the download' && printf '%s\n' \"\$1\" | grep -qi 'rerun the same command'" _ "$OUT"
+check "missing check key: nothing was changed, no gh call, no apps.json" untouched
 newhome pause2
 ORGARGS=()
 runboot --host testhost --role homelab --yes --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem" \
   --check-app memsync-check --check-app-id 54321 --check-key-file "relative/key.pem"
 ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "a relative --check-key-file is an error (exit 2), not a pause" bash -c "[ $RC -eq 2 ] && printf '%s\n' \"\$1\" | grep -q 'must be an absolute path'" _ "$OUT"
+newhome pause3
+NOKEY="$H/.config/claude-memsync/memsync-check.pem"
+runboot --host testhost --role homelab --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -8
+check "missing check key (--dry-run): no pause, the whole plan and every later step" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q '^== Plan' && printf '%s\n' \"\$1\" | grep -q '^== j. Summary'" _ "$OUT"
+check "missing check key (--dry-run): the plan says that the real run pauses there, and names the file" bash -c "printf '%s\n' \"\$1\" | sed -n '/^== Plan/,/^== b/p' | grep -F '$NOKEY' | grep -q 'the real run pauses'" _ "$OUT"
+check "missing check key (--dry-run): nothing was created" bash -c "[ -z \"\$(find '$H' -mindepth 1 -not -name .gitconfig | head -1)\" ] && ! grep -qE 'repo (create|deploy-key)' '$STUB_DIR/gh.log'"
+newhome pause4
+mkdir -p "$H/.config/claude-memsync"; NOKEY="$H/.config/claude-memsync/memsync-check.pem"; echo x >"$NOKEY"; chmod 644 "$NOKEY"
+runboot --host testhost --role homelab --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+check "a check key that is there but readable by others is still refused in a dry run" bash -c "[ $RC -eq 1 ] && ! printf '%s\n' \"\$1\" | grep -q '^== Plan'" _ "$OUT"
+newhome pause5
+mkdir -p "$H/.config/claude-memsync"; NOKEY="$H/.config/claude-memsync/memsync-check.pem"; ln -s "$H/nowhere.pem" "$NOKEY"
+runboot --host testhost --role homelab --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+check "a check key that is a dangling link is refused in a dry run, not taken for missing" bash -c "[ $RC -eq 1 ] && ! printf '%s\n' \"\$1\" | grep -q '^== Plan'" _ "$OUT"
 
 
 # ============================ --delete-org-token-file ==========================
@@ -455,6 +476,7 @@ tokrun --yes
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -8
 check "token file deleted: a full run exits 0 and the file is gone" bash -c "[ $RC -eq 0 ] && [ ! -e '$TF' ]"
 check "token file deleted: the full run used it (gh calls were made with the org token)" bash -c "grep -q '|org' '$STUB_DIR/gh.who'"
+check "the plan of a real run asks GitHub nothing: created if missing" bash -c "printf '%s\n' \"\$1\" | sed -n '/^== Plan/,/^== b/p' | grep -q 'created if missing'" _ "$OUT"
 check "token file deleted: the token is not in the output, nor on disk in the fake HOME" bash -c "! printf '%s' \"\$1\" | grep -qF -- '$ORGTOK' && ! grep -rIlF -- '$ORGTOK' '$H' '$STUB_DIR/memsync.log'" _ "$OUT"
 newhome td3; mktok
 STUB_PUBLIC=1 tokrun --yes
@@ -477,6 +499,13 @@ newhome td8
 ORGARGS=(--org-token-cmd "secret-tool read x" --delete-org-token-file); runboot --host testhost --role homelab --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "--delete-org-token-file without --org-token-file is a usage error (exit 2)" bash -c "[ $RC -eq 2 ] && printf '%s' \"\$1\" | grep -q 'only valid with --org-token-file'" _ "$OUT"
 check "usage error: the shared test token file was not touched" [ -e "$BASE/orgtoken" ]
+newhome td10; mktok
+tokrun --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
+check "missing check key (--dry-run): the plan says that the pause of a real run deletes the token file, and keeps it now" bash -c "[ -f '$TF' ] && printf '%s\n' \"\$1\" | grep 'the real run pauses' | grep -q 'deletes the org token file'" _ "$OUT"
+tokrun --yes --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
+check "token file deleted: gone after a pause for a missing check key too" bash -c "[ $RC -eq 3 ] && [ ! -e '$TF' ]"
+check "a pause that deletes the token file says so, and that the rerun needs a new one" bash -c "printf '%s\n' \"\$1\" | grep -F '$TF' | grep -q 'is deleted now.*copy a new one'" _ "$OUT"
+check "a pause that deletes the token file: the token is not in the output" notoken
 newhome td9; mktok
 SH_OUT="$BASE/sig.out"; rm -f "$SH_OUT"
 (HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" STUB_HANG=1 STUB_TOKEN="$TOKEN" STUB_ORG_TOKEN="$ORGTOK" REAL_DIR="$REAL" GIT_CONFIG_NOSYSTEM=1 \
@@ -1141,6 +1170,10 @@ check "app variant: ambient banner, org-token banner computed after the build" b
 check "app variant: init and doctor get the minted --token-file" bash -c "grep -qE 'init .*--token-file [^ ]*/org-token' '$STUB_DIR/memsync.log' && grep -qE 'doctor --org example-org --token-file [^ ]*/org-token' '$STUB_DIR/memsync.log'"
 check "app variant: org token not on disk, output or other envs" bash -c "! grep -rIl -- '$ORGTOK' '$H' '$STUB_DIR/gh.log' '$STUB_DIR/gh.who' '$STUB_DIR/memsync.log' && ! printf '%s' \"\$1\" | grep -qF -- '$ORGTOK' && [ \$(grep -v ':0\$' '$STUB_DIR/env.log' | wc -l) -eq 0 ]" _ "$OUT"
 check "app variant: no token command left in a daemon-read config" bash -c "! grep -rIlE 'githubTokenCmd|app-token' '$H/.claudesync.d'"
+: >"$BASE/fakeapi.log"; : >"$STUB_DIR/memsync.log"
+runboot --host testhost --role homelab --dry-run
+check "app dry run on a host that has the binary: mints no token" bash -c "! grep -q POST '$BASE/fakeapi.log' && ! grep -q app-token '$STUB_DIR/memsync.log'"
+check "app dry run on a host that has the binary: the plan says the repos were not checked" bash -c "printf '%s\n' \"\$1\" | grep '^    mem-personal ' | grep -q 'not checked: .*app'" _ "$OUT"
 newhome oa5
 appsetup
 STUB_INSTALL_OWNERS="$(printf 'example-org\nAcme-Client')" runboot --host testhost --role homelab --yes --org-app testapp
@@ -1402,6 +1435,58 @@ pjrun --project alpha --skip-project beta
 check "--project with --skip-project is a usage error (exit 2)" bash -c "[ $RC -eq 2 ] && printf '%s\n' \"\$1\" | grep -q 'mutually exclusive' && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --project Alpha --dry-run
 check "project names match case-insensitively, as repo names are lowercased" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q 'selected projects: alpha'" _ "$OUT"
+
+echo "--- the dry run's plan says for every repo what would happen to it"
+planline() { printf '%s\n' "$OUT" | sed -n '/repos (private, in/,/deploy keys/p' | grep "^    $1 "; }
+planned() { planline "$1" | grep -qF -- "; $2"; }
+repostate() { # name [file...]: the repo exists; with files, they are its root listing
+  local n="$1" f sep=""; shift
+  echo '{"private": true, "visibility": "private"}' >"$STUB_DIR/ghstate/$n.json"
+  [ $# -gt 0 ] || return 0
+  { printf '['; for f in "$@"; do printf '%s{"name": "%s"}' "$sep" "$f"; sep=", "; done; printf ']\n'; } >"$STUB_DIR/ghstate/$n.contents"
+}
+pjhome lbl alpha beta gamma delta epsilon zeta eta theta iota kappa
+repostate mem-personal .age-recipients .gitattributes .gitignore projects
+repostate mem-project-epsilon .age-recipients .gitattributes .gitignore
+repostate mem-project-zeta .age-recipients projects
+echo '{"private": false, "visibility": "public"}' >"$STUB_DIR/ghstate/mem-project-zeta.json"
+repostate mem-project-eta; echo 'no list' >"$STUB_DIR/ghstate/mem-project-eta.contents"
+repostate mem-project-theta .age-recipients .gitattributes .gitignore
+repostate mem-project-kappa .age-recipients .gitattributes .gitignore joins
+repostate mem-project-beta
+repostate mem-project-gamma .age-recipients .gitattributes .gitignore
+repostate mem-project-delta README.md
+mkdir -p "$H/.local/state/claude-memsync-bootstrap"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-epsilon"
+: >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-iota"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-theta"
+mkdir -p "$H/.claudesync.d/project-epsilon" "$H/.claudesync.d/project-iota"
+ORGARGS=(--org-token-cmd "secret-tool read x"); pjrun --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -8
+check "a repo with recipients and notes: would join" planned mem-personal "would join"
+check "a repo that is not there: would create" planned mem-project-alpha "would create"
+check "a repo that is there and empty: would set up" planned mem-project-beta "would set up"
+check "a repo with nothing but init files: likely to fail" planned mem-project-gamma "likely to fail"
+check "a repo with files and no recipient list: will fail" planned mem-project-delta "will fail"
+check "a repo this script has set up on this host: already set up" planned mem-project-epsilon "already set up"
+check "a repo that is not private: will fail, whatever it holds" planned mem-project-zeta "will fail: it is not private"
+check "a file list that is no list: not checked" planned mem-project-eta "not checked"
+check "a repo whose set-up here was interrupted: would try again, not 'another host'" planned mem-project-theta "would try again"
+check "a repo that was set up here and is gone: likely to fail, not 'already set up'" planned mem-project-iota "likely to fail"
+check "join requests are not notes: likely to fail" planned mem-project-kappa "likely to fail"
+check "the plan does not print the org token, nor pass it as an argument" bash -c "! printf '%s\n' \"\$1\" | grep -qF -- '$ORGTOK' && ! grep -qF -- '$ORGTOK' '$STUB_DIR/gh.log'" _ "$OUT"
+check "no line of a dry run's plan says 'created if missing'" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'created if missing'" _ "$OUT"
+check "the token command does not run once per repo" bash -c "[ \$(wc -l <'$STUB_DIR/tool.log') -le 3 ]"
+check "the labels come from reads only: every gh call of the dry run is one of the known reads" bash -c "grep -q '^gh api repos/' '$STUB_DIR/gh.log' && ! grep -vE '^gh (auth status|api user/orgs --paginate --jq [^ ]+|api repos/example-org/[a-z-]+(/contents)?)\$' '$STUB_DIR/gh.log'"
+STUB_NO_CONTENTS=1 pjrun --dry-run
+check "a token that may not read contents: not checked, and the dry run goes on" bash -c "[ $RC -eq 0 ]"
+check "a token that may not read contents: the line says so" planned mem-personal "not checked"
+STUB_401=1 pjrun --dry-run
+check "GitHub does not answer: not checked, never 'would create'" bash -c "[ $RC -eq 0 ]"
+check "GitHub does not answer: the line of a repo says so" planned mem-project-alpha "not checked"
+STUB_401=3 pjrun --dry-run
+check "a rate limit whose text holds the digits 404: not checked" planned mem-project-alpha "not checked"
+newhome lblapp
+ORGARGS=(); runboot --host testhost --role homelab --dry-run --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem"; ORGARGS=(--org-token-file "$BASE/orgtoken")
+check "--org-app before the first build: no token yet, so not checked" planned mem-personal "not checked"
 
 echo "--- --jobs: bounds"
 pjhome jb alpha

@@ -710,11 +710,14 @@ else:
 
 # check_key_pause: the per-host check key has to be minted by a human in the
 # GitHub UI. When the file is not there, say exactly how and exit 3 (paused,
-# needs a human) before anything is changed; the same command resumes.
+# needs a human) before anything is changed; the same command resumes. A dry run
+# goes on without the file: it shows the plan, which says where the real run pauses.
+CHECK_KEY_MISSING=0
 check_key_pause() {
   local f="$CHECK_KEY_FILE"
   case "$f" in /*) ;; *) udie "--check-key-file must be an absolute path" ;; esac
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then   # fs-ok: pauses when the check key is not there; a stat error pauses too (the stricter way), the key checks follow
+    if [ "$DRY_RUN" -eq 1 ]; then CHECK_KEY_MISSING=1; return 0; fi
     {
       printf 'PAUSED: the check key %s does not exist yet. Nothing has been changed.\n' "$f"
       printf 'A human has to create it:\n'
@@ -724,6 +727,7 @@ check_key_pause() {
       printf '  4. chmod 600 %s\n' "$f"
       printf '  5. Delete the download from wherever the browser put it.\n'
       printf '  6. Rerun the same command.\n'
+      [ "$DELETE_TOKEN_FILE" -eq 0 ] || printf 'The org token file %s is deleted now, as --delete-org-token-file asks: copy a new one before you rerun.\n' "$ORG_TOKEN_FILE"
     } >&2
     exit 3
   fi
@@ -1318,7 +1322,7 @@ check_key_file() { guard check_key_ok "$CHECK_KEY_FILE"; }
 preflight() {
   step "a. Preflight"
   gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
-  [ -z "$CHECK_APP" ] || check_key_file
+  [ -z "$CHECK_APP" ] || [ "$CHECK_KEY_MISSING" -eq 1 ] || check_key_file
   admin_entry_add
   check_org_scope
   command -v claude >/dev/null || warn "claude not found on PATH; the plugin step will be skipped"
@@ -1480,12 +1484,76 @@ $ws" seen="" checkouts
   say "  related suggestions: not built yet"
 }
 
+# repo_outlook <index> <org token>: what the real run would do with this repo, as
+# far as reading GitHub tells. Dry run only, and only GET calls. A question that
+# is not answered is said to be open, never taken for "not there".
+repo_outlook() {
+  { set +x; } 2>/dev/null
+  local name="${R_NAMES[$1]}" key="${R_KEYS[$1]}" out v
+  if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name" 2>&1)"; then
+    if ! printf '%s' "$out" | grep -qF 'HTTP 404'; then printf 'not checked: GitHub did not say whether it exists'
+    elif done_p "init.$key"; then printf 'likely to fail: it was set up on this host, but the org token sees no such repo now'
+    else printf 'would create: the org token sees no such repo'; fi
+    return 0
+  fi
+  v="$(printf '%s' "$out" | python3 -I -c "$G_PY_PRIVATE")" || v=""
+  case "$v" in
+    PRIVATE) ;;
+    NOTPRIVATE) printf 'will fail: it is not private'; return 0 ;;
+    *) printf 'not checked: cannot tell whether it is private'; return 0 ;;
+  esac
+  if done_p "init.$key"; then printf 'already set up on this host'; return 0; fi
+  if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name/contents" 2>&1)"; then
+    if printf '%s' "$out" | grep -qi 'repository is empty'; then printf 'would set up: it exists and is empty'; else printf 'not checked: it exists, but its files cannot be read'; fi
+    return 0
+  fi
+  v="$(printf '%s' "$out" | python3 -I -c '
+import json, sys
+try:
+    names = {e["name"] for e in json.load(sys.stdin)}
+except Exception:
+    print("not checked: it exists, but its file list cannot be understood")
+    sys.exit(0)
+if ".age-recipients" not in names:
+    print("will fail: it holds files but no .age-recipients")
+elif names <= {".age-recipients", ".gitattributes", ".gitignore", "joins"}:
+    print("likely to fail: another host set it up but has pushed no notes yet")
+else:
+    print("would join: a member host has to accept")')" || v="not checked: it exists, but its file list cannot be understood"
+  # begun here and interrupted: the host that set it up may be this one
+  case "$v" in would\ join*|likely*) ! done_p "initing.$key" || v="would try again: an earlier run on this host was interrupted" ;; esac
+  printf '%s' "$v"
+}
+
+# plan_outlooks: R_OUTLOOK for every repo. The token is read once and held in a
+# variable: a dry run writes nothing, and a token command may ask a human. The
+# token of an app is not read at all: that would mint one, which is a change.
+R_OUTLOOK=()
+plan_outlooks() {
+  { set +x; } 2>/dev/null
+  local i v t="" why=""
+  if [ -n "$ORG_APP" ]; then
+    why="not checked: the org token comes from the app, and a dry run does not mint one"
+  elif ! t="$(org_token)" || [ -z "$t" ]; then
+    why="not checked: cannot read the org token"
+  fi
+  for i in "${!R_KEYS[@]}"; do
+    v="$why"
+    [ -n "$v" ] || v="$(repo_outlook "$i" "$t")" || v=""
+    R_OUTLOOK+=("${v:-not checked: the look at GitHub failed}")
+  done
+  t=""
+}
+
 confirm_plan() {
+  [ "$DRY_RUN" -eq 0 ] || plan_outlooks
   step "Plan"
   org_banner
-  local i
+  local i deletes=""
+  [ "$DELETE_TOKEN_FILE" -eq 0 ] || deletes="; that pause deletes the org token file too, so create the key first"
+  [ "$CHECK_KEY_MISSING" -eq 0 ] || say "  the check key $CHECK_KEY_FILE does not exist yet: the real run pauses there (exit 3), before it sets anything up, and says how to create it$deletes"
   say "  repos (private, in $ORG):"
-  for i in "${!R_KEYS[@]}"; do say "    ${R_NAMES[$i]}  (key ${R_KEYS[$i]}, kind ${R_KINDS[$i]}; created if missing)"; done
+  for i in "${!R_KEYS[@]}"; do say "    ${R_NAMES[$i]}  (key ${R_KEYS[$i]}, kind ${R_KINDS[$i]}; ${R_OUTLOOK[$i]:-created if missing})"; done
   say "  deploy keys (one per repo, titled '$HOST'):"
   for i in "${!R_KEYS[@]}"; do say "    ~/.ssh/${R_NAMES[$i]}_ed25519"; done
   say "  routes: home folder -> $HOME_KEY (exact pin); default deny"
