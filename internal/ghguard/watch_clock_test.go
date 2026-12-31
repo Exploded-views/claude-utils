@@ -220,6 +220,31 @@ func TestWatch_SlowDownDoesNotStretchTheLimit(t *testing.T) {
 	}
 }
 
+// The limit can pass while the question is on its way: the age is looked at again
+// when the call has failed.
+func TestWatch_TheLimitPassesDuringTheCall(t *testing.T) {
+	clk := &clocks{wall: time.Unix(1000000, 0), up: time.Hour}
+	calls := 0
+	c := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		clk.pass(8*time.Hour, time.Second) // asleep in the middle of the call
+		writeJSON(w, 500, map[string]string{})
+	})
+	w := &Watch{C: c, Owner: "Org", Name: "mem-personal", StateDir: t.TempDir(),
+		Now: func() time.Time { return clk.wall }, Up: func() time.Duration { return clk.up }}
+	w.MarkVerified()
+	clk.pass(20*time.Hour, 20*time.Hour)
+	if w.Allowed() {
+		t.Error("a push was allowed 28 hours after the last success, because the question began within the limit")
+	}
+	if calls != 1 {
+		t.Errorf("the API was asked %d times, want 1", calls)
+	}
+	if s := ReadState(w.StateDir); !strings.HasPrefix(s, "unverifiable since ") {
+		t.Errorf("the state does not say why pushing stopped: %q", s)
+	}
+}
+
 // A wall clock that runs ahead and is put right again holds pushing up until
 // the next good check, no longer.
 func TestWatch_WallClockAheadAndBack(t *testing.T) {
