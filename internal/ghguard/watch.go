@@ -22,8 +22,9 @@ const (
 	stateFile  = "visibility"
 )
 
-// Watch re-checks a repo's visibility at most once an hour, with an ETag so an
-// unchanged repo costs a 304. Allowed reports whether pushing may continue.
+// Watch re-checks a repo's visibility at most once an hour while the last success
+// is younger than MaxAge, with an ETag so an unchanged repo costs a 304. Allowed
+// reports whether pushing may continue.
 // A repo that is no longer private stops pushing (commits stay local). A single
 // API failure keeps the last known state, but pushing also stops (fail closed)
 // after MaxFailures consecutive failures or MaxAge without a successful check.
@@ -161,6 +162,8 @@ func (w *Watch) Allowed() bool {
 
 	repo, etag, unchanged, err := w.C.getRepoCond(w.Owner, w.Name, w.etag)
 	if err != nil {
+		// The limit may have passed during the call.
+		over = over || between(w.lastOK, w.instant()) >= maxAge
 		w.fails++
 		if !w.failLogged {
 			w.failLogged = true
@@ -168,6 +171,7 @@ func (w *Watch) Allowed() bool {
 		}
 		var status *StatusError
 		if errors.As(err, &status) && (status.Code == http.StatusForbidden || status.Code == http.StatusTooManyRequests) {
+			// Stays so until a success, also when a later call fails in another way.
 			w.retry = RecheckEvery
 		} else if over {
 			w.retry = min(max(2*w.retry, retryAfter), RecheckEvery)
