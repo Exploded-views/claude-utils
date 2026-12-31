@@ -1638,7 +1638,7 @@ pjrun --project app; pjrun --skip-project app
 pjrun --all-projects
 check "the same owner's checkout, left out by one run, comes back with --all-projects" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
 pjrun --skip-project app
-mv "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-app" "$BASE/fnc18.owner"
+check "the run has left a record of whose notes mem-project-app holds" mv "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-app" "$BASE/fnc18.owner"
 pjrun --all-projects
 check "a repo set up here with neither rule nor record: --all-projects leaves it alone and says so" \
   [ "$RC|$(remotes)|$(outcount "      (mem-project-app holds the notes of an earlier project of that name; naming this one puts its notes there too)")" = "0||2" ]
@@ -1663,7 +1663,7 @@ pjrun --project app
 mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
 pjrun
 check "two owners, the unrouted checkout found first: the routed one stays" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
-OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, leave that owner out with --keep-out-owner, or give this one a rule in routes.json)"
+OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, replace the other's rule in routes.json with one for this remote; its notes then go into the same memory repo)"
 check "... and the other one is listed as not synced" outline "$OTHERL"
 # neither is routed any more: the project whose notes the repo holds still comes before the one found first
 pjrun --skip-project app
@@ -1698,6 +1698,13 @@ handroutes "{\"folder\":\"$(esc "$H/code/alpha")\",\"repo\":\"project-alpha\"}"
 pjrun
 check "a folder rule made by hand for this very checkout counts as routed" [ "$RC|$(routed)" = "0|alpha" ]
 check "... and is not said to go: the checkout stays" bash -c '! grep -q "loses its route" <<<"$1"' _ "$OUT"
+pjhome fnc29; pjremote app
+mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
+pjrun --project app
+mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
+handroutes "{\"folder\":\"$(esc "$H/code/b-mine")\",\"repo\":\"project-app\"}"
+pjrun
+check "a checkout routed by a folder rule comes before one whose notes the repo holds, also when that one is found first" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
 pjhome fnc22 alpha
 handroutes '{"folder":"-made-by-hand","repo":"project-alpha"}'
 pjrun
@@ -1718,7 +1725,7 @@ pjrun
 check "an alias that the new rule leaves out is named as lost" \
   [ "$RC|$(remotes)|$(outcount "  loses its route on this host: alpha (alias github.com/gitgat/alpha-old)")" = "0|github.com/gitgat/alpha|2" ]
 pjrun
-mv "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-alpha" "$BASE/fnc24.owner"
+check "the run has left a record of whose notes mem-project-alpha holds" mv "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-alpha" "$BASE/fnc24.owner"
 pjrun
 check "a rerun that changes nothing still records whose notes the repo holds, as for a host set up earlier" \
   bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = github.com/gitgat/alpha ]' _ "$RC" "$H/.local/state/claude-memsync-bootstrap/testmac.owner.project-alpha"
@@ -1836,6 +1843,7 @@ check "--skip-project of a project that --project does not name: no error, it st
 pjrun --dry-run --project alpha --skip-project alpha
 check "one name in both flags: --skip-project wins" selected none alpha
 check "... and the checkout that neither flag names is listed as not chosen" grep -qxF "    $H/code/beta  --project beta" <<<"$OUT"
+check "... and so is the third one" grep -qxF "    $H/code/gamma  --project gamma" <<<"$OUT"
 pjrun --project alpha --skip-project nosuch
 check "both flags, one name unknown: an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --project Alpha --dry-run
