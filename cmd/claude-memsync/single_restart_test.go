@@ -107,6 +107,37 @@ func TestSingle_StoppedLoopIsShownByStatus(t *testing.T) {
 	}
 }
 
+// A repo that was held by the private-only check, and whose loop then fails, is
+// shown as a stopped loop and no longer as held.
+func TestSingle_HeldRepoWhoseLoopThenFails(t *testing.T) {
+	fastGuardRetry(t)
+	oldCheck, oldRelease := guardCheck, guardRelease
+	t.Cleanup(func() { guardCheck, guardRelease = oldCheck, oldRelease })
+	noAnswer := errors.New("no answer from the API")
+	var checks atomic.Int32
+	guardCheck = func(config.Config, func(string, ...any)) error { return noAnswer }
+	guardRelease = func(config.Config, func(string, ...any)) error {
+		if checks.Add(1) < 3 {
+			return noAnswer
+		}
+		return nil
+	}
+	_, cfg, starts, logs := startFailing(t, 1, time.Minute)
+	waitFor(t, "the record of the stopped loop", func() bool {
+		b, _ := os.ReadFile(loopFailedPath(cfg.SyncDir))
+		return strings.HasSuffix(string(b), " "+noWatcher.Error()+"\n") && !isHeldRecord(b)
+	})
+	if n := checks.Load(); n != 3 {
+		t.Errorf("the check was repeated %d times, want 3", n)
+	}
+	if n := starts.Load(); n != 1 {
+		t.Errorf("the loop was started %d times, want 1", n)
+	}
+	if !strings.Contains(logs.String(), noAnswer.Error()+"; retrying in ") {
+		t.Errorf("the log does not say that the repo was held:\n%s", logs)
+	}
+}
+
 // The record is about a loop that is down: one that runs again takes it away.
 func TestSingle_RecordGoesAwayOnceTheLoopRuns(t *testing.T) {
 	old := loopHealthy
