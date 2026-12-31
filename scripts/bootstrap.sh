@@ -5,8 +5,8 @@
 #                [--sha <commit>] [--prebuilt-dir <dir>]
 #                [--workspace <dir>]... [--own-owner <owner>]...
 #                [--keep-out-owner <owner>]... [--keep-out-term <term>]...   (optional)
-#                [--project <name>]... | [--skip-project <name>]...   (optional, personal-dev: which
-#                  checkouts get a mem-project repo, by repo name as the plan shows it; not both)
+#                [--project <name>]... [--skip-project <name>]...   (optional, personal-dev: which
+#                  checkouts get a mem-project repo, by repo name as the plan shows it; skip wins)
 #                [--jobs <1-8>]   (per-repo steps at once; default 4)
 #                [--repo-url <url>]
 #                --org-token-file <path> [--delete-org-token-file]
@@ -986,9 +986,6 @@ validate_flags() {
   re='^[A-Za-z0-9][A-Za-z0-9-]*$'
   [[ $ORG =~ $re ]] || udie "bad --org '$ORG'"
   guard_ok org_not_kept_out "$ORG" || udie "${GUARD_REASON:-$GUARD_WHY}"
-  if [ ${#PROJECTS_SEL[@]} -gt 0 ] && [ ${#SKIP_PROJECTS[@]} -gt 0 ]; then
-    udie "--project and --skip-project are mutually exclusive: name the projects to keep, or the ones to leave out"
-  fi
   if [ "$ROLE" != personal-dev ] && [ $((${#PROJECTS_SEL[@]} + ${#SKIP_PROJECTS[@]})) -gt 0 ]; then
     udie "--project / --skip-project choose among discovered checkouts, which only --role personal-dev has"
   fi
@@ -1457,6 +1454,7 @@ $ws" seen="" checkouts
   done <<<"$checkouts"
   say "  own projects found:${seen:- none}"
   # --project / --skip-project: every name must be one of the checkouts found.
+  # With both, a project is planned when it is named and not skipped.
   for x in ${PROJECTS_SEL[@]+"${PROJECTS_SEL[@]}"} ${SKIP_PROJECTS[@]+"${SKIP_PROJECTS[@]}"}; do
     chose=1
     in_list "$x" ${c_repo[@]+"${c_repo[@]}"} || die "unknown project '$x' (known:${seen:- none})"
