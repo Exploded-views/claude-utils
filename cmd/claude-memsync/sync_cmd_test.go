@@ -126,6 +126,7 @@ func routedSyncHost(t *testing.T, extra ...string) (*fakeHost, map[string]config
 	return h, cfgs, bares
 }
 
+// lockIsFree takes the sync dir's lock and gives it back.
 func lockIsFree(t *testing.T, syncDir string) {
 	t.Helper()
 	l, err := lock.Acquire(syncDir)

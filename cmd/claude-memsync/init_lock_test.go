@@ -25,16 +25,6 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// lockIsFree takes the sync dir's lock and gives it back.
-func lockIsFree(t *testing.T, syncDir string) {
-	t.Helper()
-	l, err := lock.Acquire(syncDir)
-	if err != nil {
-		t.Errorf("init did not give the lock back: %v", err)
-	}
-	l.Release()
-}
-
 // While a service has the sync dir, init --force changes nothing and says what to do.
 func TestInitLock_RefusedWhileTheServiceRuns(t *testing.T) {
 	cfg, origin := initFixture(t)
