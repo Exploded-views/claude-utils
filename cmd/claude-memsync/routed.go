@@ -450,7 +450,8 @@ func refreshEncryption(cfg config.Config) error {
 
 // startSingle runs one Loop on cfg, as before routing existed, but refuses a
 // second daemon on the same sync dir. A repo that fails the private-only
-// check is held until it passes (see awaitPrivate).
+// check is held until it passes (see awaitPrivate). A loop that ends is started
+// again (see superviseLoop).
 func startSingle(ctx context.Context, cfg config.Config) (*running, error) {
 	if err := legacyGuard(cfg); err != nil {
 		return nil, err
@@ -763,6 +764,9 @@ func superviseLoopWith(ctx context.Context, loop *syncpkg.Loop, recheck func(), 
 	backoff := backoffMin
 	failed := loopFailedPath(loop.Cfg.SyncDir)
 	for {
+		if ctx.Err() != nil {
+			return // stopped in the moment the wait ended
+		}
 		if recheck != nil {
 			recheck() // a restart is a moment to look again for a foreign writer
 		}

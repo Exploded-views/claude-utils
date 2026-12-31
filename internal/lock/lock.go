@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 )
 
-// ErrHeld means another daemon already holds the sync dir.
-var ErrHeld = errors.New("another claude-memsync daemon already runs on this sync dir")
+// ErrHeld means another process already holds the sync dir.
+var ErrHeld = errors.New("another claude-memsync process holds this sync dir")
 
 // Lock is a held sync-dir lock.
 type Lock struct{ f *os.File }
