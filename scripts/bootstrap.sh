@@ -1515,7 +1515,8 @@ repo_holder() {
 }
 
 # record_holders: before routes.json is replaced, keep whose notes each project repo holds: a later run
-# may find no rule for it any more. For a repo the plan leaves out: each remote and alias. A folder or path rule says less than a remote: it never replaces a record.
+# may find no rule for it any more. For a repo the plan leaves out: each remote and alias. A folder or path
+# rule says less than a remote: it never replaces a record.
 record_holders() {
   [ "$DRY_RUN" -eq 0 ] || return 0
   local t v k seen=" " begun=" " bare="" st
@@ -1572,7 +1573,7 @@ say_not_chosen() {
 }
 
 same_name() { # path repo: a checkout that another owner's of the same name keeps out
-  NOT_SYNCED="${NOT_SYNCED}  $1: not synced (there is one memory repo per repo name, and another owner's $2 is the one listed; to take this one instead, leave that owner out with --keep-out-owner, or give this one a rule in routes.json)
+  NOT_SYNCED="${NOT_SYNCED}  $1: not synced (there is one memory repo per repo name, and another owner's $2 is the one listed; to take this one instead, replace the other's rule in routes.json with one for this remote; its notes then go into the same memory repo)
 "
 }
 
@@ -1641,7 +1642,8 @@ $ws" seen="" checkouts
       c_repo+=("$repo"); c_name+=("$name"); c_key+=("$key"); c_rule+=("remote|$want|$key")
       c_path+=("$p"); c_routed+=("$is"); c_other+=("$other")
       seen="$seen $repo"
-    elif [ -n "${c_other[$at]}" ] && [ -z "$other" ]; then   # so the one held is not routed
+    elif { [ -n "${c_other[$at]}" ] && [ -z "$other" ]; } ||   # so the one held is not routed
+      { [ "$is" -eq 1 ] && [ "${c_routed[$at]}" -eq 0 ]; }; then
       [ "${c_rule[$at]}" = "remote|$want|$key" ] || same_name "${c_path[$at]}" "$repo"
       c_rule[$at]="remote|$want|$key"; c_path[$at]="$p"; c_routed[$at]="$is"; c_other[$at]=""
     elif [ "${c_rule[$at]}" != "remote|$want|$key" ]; then
