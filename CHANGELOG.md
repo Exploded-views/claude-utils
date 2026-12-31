@@ -9,9 +9,10 @@ fork are upstream's own releases.
 ## Unreleased
 
 - **A dry run of the bootstrap says for every repo what a real run would do**: create it, set it up, join it, or fail and why, from read calls to GitHub only. A missing check key file does not end the dry run; the plan names it. With `--delete-org-token-file` the pause for that file says that the token file is deleted and that a new one is needed. *Fork-only.*
-- **`--project` and `--skip-project` can be used together**: the bootstrap takes the named projects less the skipped ones, in any order; a name given to both is skipped. The paste prompt's `PROJECTS` and `SKIP_PROJECTS` work the same way. *Fork-only.*
+- **`--project` and `--skip-project` can be used together**: the bootstrap adds the named projects and leaves out the skipped ones, in any order; a name given to both is skipped. The paste prompt's `PROJECTS` and `SKIP_PROJECTS` work the same way. *Fork-only.*
 - **A passing GitHub error no longer ends the bootstrap**: when a look or a create fails with an error that goes away by itself, the script waits, looks whether the repo is there, and makes one more try if GitHub doesn't show it. *Fork-only.*
 - **The bootstrap can leave out its plugin step**: `--no-plugin` skips it, and the script skips it by itself when another marketplace's `memory-notices` is installed, because two copies run every hook twice. Plan and summary say so. *Fork-only.*
+- **Bootstrap no longer takes every checkout it finds**: with `--role personal-dev`, `scripts/bootstrap.sh` gives a found own checkout a `mem-project-*` repo only when `--project` names it, this host's `routes.json` already routes it, or the new `--all-projects` flag is given; `--skip-project` wins over all three. The others are listed with the flag that adds them, and a project route that this host loses is named in the plan and the summary. Another owner's checkout of the same name gets into a memory repo that this host already uses only when `--project` names it. A `routes.json` that cannot be read ends the run and is left as it is. **Behaviour change:** a host that is set up keeps its projects; a new host names them or passes `--all-projects`. *Fork-only.*
 
 ## v0.5.0-ev.3 (2026-12-24)
 
