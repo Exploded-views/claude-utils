@@ -41,6 +41,20 @@ bad()     { FAIL=$((FAIL + 1)); printf 'FAIL    %s\n' "$1"; }
 pending() { PENDING=$((PENDING + 1)); printf 'PENDING %s\n' "$1"; }
 check()   { if "${@:2}"; then ok "$1"; else bad "$1"; fi; }
 
+# A service in the foreground for so many seconds. Stopped by timeout it leaves
+# exit status 124; any other one means that it ended by itself.
+service_run() { # seconds logfile command...
+  SVC_LOG="$2" SVC_RC=0 SVC_FAIL="$FAIL"
+  timeout "$1" "${@:3}" >"$2" 2>&1 || SVC_RC=$?
+}
+# After the checks of that service: its exit status and last lines, if it ended
+# by itself or one of the checks failed.
+service_words() {
+  if [ "$SVC_RC" -eq 124 ] && [ "$FAIL" -eq "$SVC_FAIL" ]; then return 0; fi
+  echo "the service's exit status: $SVC_RC (124: it ran until the test stopped it); its last lines:"
+  tail -n 20 "$SVC_LOG" | sed 's/^/    /' || true
+}
+
 # --- the real binary ---------------------------------------------------------
 REAL="$BASE/real"; mkdir -p "$REAL"
 if [ -n "${MEMSYNC_BIN:-}" ] && [ -n "${MEMMERGE_BIN:-}" ]; then
@@ -88,7 +102,20 @@ case "$1" in
     # STUB_401=1: the token has expired
     if [ "${STUB_401:-0}" = 1 ]; then echo "HTTP 401: Bad credentials" >&2; exit 1; fi
     if [ "${STUB_401:-0}" = 2 ]; then echo "error: connection reset by peer, port 4010" >&2; exit 1; fi
+    if [ "${STUB_401:-0}" = 3 ]; then echo "gh: API rate limit exceeded for user ID 140455. (HTTP 403)" >&2; exit 1; fi
+    # repos/<org>/<name>/contents: the root listing in <name>.contents; an empty repo answers 404 with its own text
+    case "$2" in repos/*/*/contents)
+      n="${2%/contents}"; n="${n##*/}"
+      [ "${STUB_NO_CONTENTS:-0}" = 1 ] && { echo "gh: Resource not accessible by personal access token (HTTP 403)" >&2; exit 1; }
+      [ -f "$S/$n.contents" ] && { cat "$S/$n.contents"; exit 0; }
+      echo "gh: This repository is empty. (HTTP 404)" >&2; exit 1 ;;
+    esac
     f="$S/$(basename "$2").json"
+    # STUB_LOOK_ERR=<text>: the first STUB_LOOK_N (1) looks at a repo end with this error
+    if [ -n "${STUB_LOOK_ERR:-}" ]; then
+      echo look >>"$f.looks"
+      [ "$(wc -l <"$f.looks")" -gt "${STUB_LOOK_N:-1}" ] || { echo "$STUB_LOOK_ERR" >&2; exit 1; }
+    fi
     [ -f "$f" ] && { cat "$f"; exit 0; }
     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   repo)
@@ -99,6 +126,17 @@ case "$1" in
         # STUB_SWAP_TOKEN=<file>: the org token file is replaced by a symlink mid-run (it is no longer a plain file of ours)
         if [ -n "${STUB_SWAP_TOKEN:-}" ]; then rm -f "$STUB_SWAP_TOKEN"; ln -s "$STUB_SWAP_TO" "$STUB_SWAP_TOKEN"; fi
         case "$name" in "${STUB_SLOW:-/}") sleep 2 ;; esac   # a slow repo: output order must not follow finish order
+        # STUB_CREATE_ERR=<text>: the first STUB_CREATE_N (1) creates of a repo end with this error;
+        # STUB_CREATE_MADE=1: the repo was made all the same, only the answer was lost;
+        # STUB_CREATE_ERR2=<text>: the error from the second create on
+        if [ -n "${STUB_CREATE_ERR:-}" ]; then
+          echo create >>"$S/$name.creates"
+          if [ "$(wc -l <"$S/$name.creates")" -le "${STUB_CREATE_N:-1}" ]; then
+            [ "${STUB_CREATE_MADE:-0}" = 0 ] || echo '{"private": true, "visibility": "private"}' >"$S/$name.json"
+            if [ "$(wc -l <"$S/$name.creates")" -gt 1 ]; then echo "${STUB_CREATE_ERR2:-$STUB_CREATE_ERR}" >&2; exit 1; fi
+            echo "$STUB_CREATE_ERR" >&2; exit 1
+          fi
+        fi
         if [ "${STUB_PUBLIC:-0}" = 1 ]; then
           echo '{"private": false, "visibility": "public"}' >"$S/$name.json"
         else
@@ -131,6 +169,15 @@ EOF
 cat >"$STUBS/claude" <<'EOF'
 #!/bin/sh
 echo "claude $*" >>"$STUB_DIR/claude.log"
+# claude.plugins holds what is installed. STUB_PLUGINS=<text>: more that `claude plugin list` prints;
+# STUB_PLUGIN_LIST_FAIL=1: it has no such command; =2: it prints nothing
+case "$1 $2" in
+  "plugin install") echo "  > $3" >>"$STUB_DIR/claude.plugins" ;;
+  "plugin list")
+    [ "${STUB_PLUGIN_LIST_FAIL:-0}" != 1 ] || { echo "error: unknown command 'list'" >&2; exit 1; }
+    [ "${STUB_PLUGIN_LIST_FAIL:-0}" != 2 ] || exit 0
+    echo "Installed plugins:"; cat "$STUB_DIR/claude.plugins" 2>/dev/null; printf '%s\n' "${STUB_PLUGINS:-}" ;;
+esac
 # record whether the org token leaked into this process env (count only, never the value)
 echo "$(basename "$0"):$(env | grep -v '^STUB_' | grep -cF -- "$STUB_ORG_TOKEN")" >>"$STUB_DIR/env.log"
 EOF
@@ -410,24 +457,37 @@ check "go too old: nothing was changed" untouched
 
 # ============================ pause for a missing check key ====================
 echo "--- missing check key: exit 3 (paused, needs a human), exact instructions, nothing changed"
-for mode in --dry-run --yes; do
-  newhome pause
-  NOKEY="$H/.config/claude-memsync/memsync-check.pem"
-  ORGARGS=()
-  runboot --host testhost --role homelab "$mode" --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem" \
-    --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
-  ORGARGS=(--org-token-file "$BASE/orgtoken")
-  check "missing check key ($mode): exit 3" [ "$RC" -eq 3 ]
-  check "missing check key ($mode): the UI path, step by step" bash -c "printf '%s\n' \"\$1\" | grep -qF 'GitHub > Settings > Developer settings > GitHub Apps > memsync-check' && printf '%s\n' \"\$1\" | grep -qF '\"Generate a private key\"'" _ "$OUT"
-  check "missing check key ($mode): copy to the path, chmod 600, delete the download, rerun" bash -c "printf '%s\n' \"\$1\" | grep -qF 'copy the downloaded .pem to $NOKEY' && printf '%s\n' \"\$1\" | grep -qF 'chmod 600 $NOKEY' && printf '%s\n' \"\$1\" | grep -qi 'delete the download' && printf '%s\n' \"\$1\" | grep -qi 'rerun the same command'" _ "$OUT"
-  check "missing check key ($mode): nothing was changed, no gh call, no apps.json" untouched
-done
+newhome pause
+NOKEY="$H/.config/claude-memsync/memsync-check.pem"
+ORGARGS=()
+runboot --host testhost --role homelab --yes --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem" \
+  --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+ORGARGS=(--org-token-file "$BASE/orgtoken")
+check "missing check key: exit 3" [ "$RC" -eq 3 ]
+check "missing check key: the UI path, step by step" bash -c "printf '%s\n' \"\$1\" | grep -qF 'GitHub > Settings > Developer settings > GitHub Apps > memsync-check' && printf '%s\n' \"\$1\" | grep -qF '\"Generate a private key\"'" _ "$OUT"
+check "missing check key: copy to the path, chmod 600, delete the download, rerun" bash -c "printf '%s\n' \"\$1\" | grep -qF 'copy the downloaded .pem to $NOKEY' && printf '%s\n' \"\$1\" | grep -qF 'chmod 600 $NOKEY' && printf '%s\n' \"\$1\" | grep -qi 'delete the download' && printf '%s\n' \"\$1\" | grep -qi 'rerun the same command'" _ "$OUT"
+check "missing check key: nothing was changed, no gh call, no apps.json" untouched
 newhome pause2
 ORGARGS=()
 runboot --host testhost --role homelab --yes --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem" \
   --check-app memsync-check --check-app-id 54321 --check-key-file "relative/key.pem"
 ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "a relative --check-key-file is an error (exit 2), not a pause" bash -c "[ $RC -eq 2 ] && printf '%s\n' \"\$1\" | grep -q 'must be an absolute path'" _ "$OUT"
+newhome pause3
+NOKEY="$H/.config/claude-memsync/memsync-check.pem"
+runboot --host testhost --role homelab --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -8
+check "missing check key (--dry-run): no pause, the whole plan and every later step" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q '^== Plan' && printf '%s\n' \"\$1\" | grep -q '^== j. Summary'" _ "$OUT"
+check "missing check key (--dry-run): the plan says that the real run pauses there, and names the file" bash -c "printf '%s\n' \"\$1\" | sed -n '/^== Plan/,/^== b/p' | grep -F '$NOKEY' | grep -q 'the real run pauses'" _ "$OUT"
+check "missing check key (--dry-run): nothing was created" bash -c "[ -z \"\$(find '$H' -mindepth 1 -not -name .gitconfig | head -1)\" ] && ! grep -qE 'repo (create|deploy-key)' '$STUB_DIR/gh.log'"
+newhome pause4
+mkdir -p "$H/.config/claude-memsync"; NOKEY="$H/.config/claude-memsync/memsync-check.pem"; echo x >"$NOKEY"; chmod 644 "$NOKEY"
+runboot --host testhost --role homelab --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+check "a check key that is there but readable by others is still refused in a dry run" bash -c "[ $RC -eq 1 ] && ! printf '%s\n' \"\$1\" | grep -q '^== Plan'" _ "$OUT"
+newhome pause5
+mkdir -p "$H/.config/claude-memsync"; NOKEY="$H/.config/claude-memsync/memsync-check.pem"; ln -s "$H/nowhere.pem" "$NOKEY"
+runboot --host testhost --role homelab --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$NOKEY"
+check "a check key that is a dangling link is refused in a dry run, not taken for missing" bash -c "[ $RC -eq 1 ] && ! printf '%s\n' \"\$1\" | grep -q '^== Plan'" _ "$OUT"
 
 
 # ============================ --delete-org-token-file ==========================
@@ -455,6 +515,7 @@ tokrun --yes
 [ "$RC" -eq 0 ] || echo "$OUT" | tail -8
 check "token file deleted: a full run exits 0 and the file is gone" bash -c "[ $RC -eq 0 ] && [ ! -e '$TF' ]"
 check "token file deleted: the full run used it (gh calls were made with the org token)" bash -c "grep -q '|org' '$STUB_DIR/gh.who'"
+check "the plan of a real run asks GitHub nothing: created if missing" bash -c "printf '%s\n' \"\$1\" | sed -n '/^== Plan/,/^== b/p' | grep -q 'created if missing'" _ "$OUT"
 check "token file deleted: the token is not in the output, nor on disk in the fake HOME" bash -c "! printf '%s' \"\$1\" | grep -qF -- '$ORGTOK' && ! grep -rIlF -- '$ORGTOK' '$H' '$STUB_DIR/memsync.log'" _ "$OUT"
 newhome td3; mktok
 STUB_PUBLIC=1 tokrun --yes
@@ -477,6 +538,13 @@ newhome td8
 ORGARGS=(--org-token-cmd "secret-tool read x" --delete-org-token-file); runboot --host testhost --role homelab --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "--delete-org-token-file without --org-token-file is a usage error (exit 2)" bash -c "[ $RC -eq 2 ] && printf '%s' \"\$1\" | grep -q 'only valid with --org-token-file'" _ "$OUT"
 check "usage error: the shared test token file was not touched" [ -e "$BASE/orgtoken" ]
+newhome td10; mktok
+tokrun --dry-run --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
+check "missing check key (--dry-run): the plan says that the pause of a real run deletes the token file, and keeps it now" bash -c "[ -f '$TF' ] && printf '%s\n' \"\$1\" | grep 'the real run pauses' | grep -q 'deletes the org token file'" _ "$OUT"
+tokrun --yes --check-app memsync-check --check-app-id 54321 --check-key-file "$H/.config/claude-memsync/memsync-check.pem"
+check "token file deleted: gone after a pause for a missing check key too" bash -c "[ $RC -eq 3 ] && [ ! -e '$TF' ]"
+check "a pause that deletes the token file says so, and that the rerun needs a new one" bash -c "printf '%s\n' \"\$1\" | grep -F '$TF' | grep -q 'is deleted now.*copy a new one'" _ "$OUT"
+check "a pause that deletes the token file: the token is not in the output" notoken
 newhome td9; mktok
 SH_OUT="$BASE/sig.out"; rm -f "$SH_OUT"
 (HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" STUB_HANG=1 STUB_TOKEN="$TOKEN" STUB_ORG_TOKEN="$ORGTOK" REAL_DIR="$REAL" GIT_CONFIG_NOSYSTEM=1 \
@@ -635,7 +703,7 @@ else
   check "prebuilt: both binaries installed in the sha dir, executable" bash -c "[ -x '$LIBD/claude-memsync' ] && [ -x '$LIBD/claude-memmerge' ] && cmp -s '$PB/wrap/claude-memmerge' '$LIBD/claude-memmerge'"
   check "prebuilt: ~/.local/bin links point into that dir" bash -c "[ \"\$(readlink '$H/.local/bin/claude-memsync')\" = '$LIBD/claude-memsync' ] && [ \"\$(readlink '$H/.local/bin/claude-memmerge')\" = '$LIBD/claude-memmerge' ]"
   check "prebuilt: no clone, no go build" bash -c "[ ! -e '$H/.local/src' ] && [ ! -e '$STUB_DIR/go.log' ]"
-  check "prebuilt: no clone means no plugin step, and the next-step note says so" bash -c "! grep -qs 'plugin' '$STUB_DIR/claude.log' && printf '%s\n' \"\$1\" | grep -q 'plugin step skipped'" _ "$OUT"
+  check "prebuilt: no clone means no plugin step, and the next-step note says so" bash -c "! grep -qsE 'plugin (marketplace|install)' '$STUB_DIR/claude.log' && printf '%s\n' \"\$1\" | grep -q 'plugin step skipped'" _ "$OUT"
   # --- the lib tree under umask 002 (Ubuntu, Fedora) and tampering ---------
   m_()  { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
   ino_() { stat -c %i "$1" 2>/dev/null || stat -f %i "$1"; }
@@ -989,6 +1057,107 @@ rundoc crewkit\ real
 check "crewkit prompt: real run succeeds and installs the extracted binaries into the version dir" bash -c "[ $RC -eq 0 ] && [ -x '$H/.local/bin/claude-memsync' ] && readlink '$H/.local/bin/claude-memsync' | grep -q '/lib/claude-memsync/v' && [ ! -e '$H/.local/src/claude-utils-$SHA' ]"
 check "crewkit prompt: no go build, token file deleted" bash -c "[ ! -e '$STUB_DIR/go.log' ] && [ ! -e '$TF' ]"
 
+# ============================ passing GitHub errors =============================
+echo "--- a GitHub error that passes while a repo is looked up or made"
+export BOOTSTRAP_RETRY_WAITS="0 0"
+WRONG="GraphQL: Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug."
+creates() { grep -c 'repo create' "$STUB_DIR/gh.log" || true; }
+homelab() { runboot --host testhost --role homelab --yes; }
+newhome gp1
+# GitHub sends this error without a word of a timeout too.
+STUB_CREATE_ERR="GraphQL: Something went wrong while executing your query. Please include 0A1B:2C3D:4E5F when reporting this issue." homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a create that fails once with a passing error is made again, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 2 ]"
+newhome gp2
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_MADE=1 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a create whose answer was lost is not made a second time: the repo is found and used" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp3
+STUB_CREATE_ERR="$WRONG" STUB_CREATE_N=9 homelab
+check "a create that goes on failing is given up after the second time, before any key; the end says that a rerun is safe" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 2 ] && [ ! -e '$H/.ssh/mem-infra-homelab_ed25519' ] && grep -q 'Something went wrong' <<<\"\$1\" && grep -q 'safe to run the same command again' <<<\"\$1\"" _ "$OUT"
+newhome gp4
+STUB_CREATE_ERR="HTTP 403: secondary rate limit; the request timed out" homelab
+check "a refusal is final, whatever else its text says: one create" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 1 ] && grep -q 'secondary rate limit' <<<\"\$1\"" _ "$OUT"
+newhome gp5
+STUB_LOOK_ERR="HTTP 503: Service Unavailable" homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a look that fails once with a passing error is made again, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp6
+STUB_LOOK_ERR="HTTP 502: Bad Gateway (request 14041)" STUB_LOOK_N=9 homelab
+check "no answer to the look is never taken for a missing repo: nothing is made" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 0 ] && grep -q 'cannot look up' <<<\"\$1\"" _ "$OUT"
+newhome gp7
+# GitHub shows the new repo only after the second create, which it refuses because the name is taken.
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_MADE=1 STUB_CREATE_N=9 STUB_CREATE_ERR2="GraphQL: Name already exists on this account (createRepository)" STUB_LOOK_ERR="gh: Not Found (HTTP 404)" STUB_LOOK_N=2 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a repo that GitHub shows late is found after the second create, and the run completes" bash -c "[ $RC -eq 0 ] && [ $(grep -c 'mem-infra-homelab --private' "$STUB_DIR/gh.log") -eq 2 ] && grep -q 'the create had gone through' <<<\"\$1\"" _ "$OUT"
+newhome gp8
+STUB_CREATE_ERR='Post "https://api.github.com/graphql": EOF' STUB_CREATE_MADE=1 homelab
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a connection closed before the answer to the create: the repo is found and used" bash -c "[ $RC -eq 0 ] && [ $(creates) -eq 1 ]"
+newhome gp9
+STUB_CREATE_ERR="HTTP 502: Bad Gateway" STUB_CREATE_N=9 STUB_CREATE_ERR2="GraphQL: Name already exists on this account (createRepository)" homelab
+check "a create given up does not claim that the repo is not there, and ends with GitHub's last answer" bash -c "[ $RC -eq 1 ] && [ $(creates) -eq 2 ] && grep -q 'GitHub does not show it to this token: GraphQL: Name already exists' <<<\"\$1\"" _ "$OUT"
+gpw=0
+for w in soon "5 -1" " "; do
+  gpw=$((gpw + 1)); newhome "gpw$gpw"
+  BOOTSTRAP_RETRY_WAITS="$w" homelab
+  check "waits that are not whole seconds are refused before anything is made (BOOTSTRAP_RETRY_WAITS='$w')" bash -c "[ $RC -eq 2 ] && grep -q 'BOOTSTRAP_RETRY_WAITS' <<<\"\$1\" && ! grep -qs 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
+done
+unset BOOTSTRAP_RETRY_WAITS
+
+# ============================ the plugin step ==================================
+echo "--- the plugin step: --no-plugin, and a copy from another marketplace"
+plugcalls() { grep -cE 'plugin (marketplace|install)' "$STUB_DIR/claude.log" 2>/dev/null || true; }
+planpart() { printf '%s\n' "$OUT" | sed -n '/^== Plan$/,/^== b/p'; }
+sumpart() { printf '%s\n' "$OUT" | sed -n '/^== j. Summary/,$p'; }
+PMARK=.local/state/claude-memsync-bootstrap/testhost.plugin
+newhome np1
+runboot --host testhost --role homelab --yes --no-plugin
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "--no-plugin: the run completes and never calls claude" bash -c "[ $RC -eq 0 ] && [ ! -s '$STUB_DIR/claude.log' ]"
+check "--no-plugin: plan and summary say that the step was left out" bash -c "grep -qF 'plugin: left out (--no-plugin)' <<<\"\$1\" && grep -qF 'plugin: left out (--no-plugin)' <<<\"\$2\"" _ "$(planpart)" "$(sumpart)"
+check "--no-plugin: no next step speaks of the plugin, and the step is not marked as done" bash -c "[ $RC -eq 0 ] && ! grep -qE 'reload-plugins|plugin install' <<<\"\$1\" && [ ! -e '$H/$PMARK' ]" _ "$(sumpart)"
+runboot --host testhost --role homelab --yes
+check "a later run without the flag installs it" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && [ -e '$H/$PMARK' ]"
+: >"$STUB_DIR/claude.log"
+runboot --host testhost --role homelab --yes --no-plugin
+check "--no-plugin after an install says that the installed copy stays, and calls nothing" bash -c "[ $RC -eq 0 ] && [ ! -s '$STUB_DIR/claude.log' ] && [ -e '$H/$PMARK' ] && grep -q 'an earlier run installed it; it stays' <<<\"\$1\"" _ "$OUT"
+runboot --host testhost --role homelab --yes
+check "a rerun with our copy there installs nothing again" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && grep -q '^  already installed' <<<\"\$1\"" _ "$OUT"
+check "... and the summary says how to see whether our copy is switched on, and for every project" bash -c "grep -q 'claude plugin list.*memory-notices@claude-utils is enabled.*Scope: user' <<<\"\$1\"" _ "$(sumpart)"
+STUB_PLUGINS="  > memory-notices@other-market" runboot --host testhost --role homelab --yes
+check "a rerun with our copy and another one: a warning, and the summary names both" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && grep -q 'WARNING: .*every hook runs twice if both are enabled' <<<\"\$1\" && grep -qF 'plugin: installed twice, memory-notices@claude-utils and memory-notices@other-market' <<<\"\$2\" && grep -q 'keep one that is enabled' <<<\"\$2\"" _ "$OUT" "$(sumpart)"
+# claude plugin uninstall, as the script says after --no-plugin
+: >"$STUB_DIR/claude.plugins"; : >"$STUB_DIR/claude.log"
+STUB_PLUGIN_LIST_FAIL=1 runboot --host testhost --role homelab --yes
+check "the mark alone, with no list to be had: nothing is installed, and the summary says that it is not certain" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && grep -qF 'plugin: installed by an earlier run, not checked' <<<\"\$1\"" _ "$(sumpart)"
+: >"$STUB_DIR/claude.plugins"; : >"$STUB_DIR/claude.log"
+runboot --host testhost --role homelab --yes
+check "a copy that was uninstalled is installed again by a run without the flag, which says so" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -q 'it is not there any more' <<<\"\$1\"" _ "$OUT"
+newhome np2
+runboot --host testhost --role homelab --dry-run --no-plugin
+check "--no-plugin in a dry run: plan and summary say so, no plugin command is shown" bash -c "[ $RC -eq 0 ] && [ \$(grep -cF 'plugin: left out (--no-plugin)' <<<\"\$1\") -eq 2 ] && ! grep -q 'claude plugin' <<<\"\$1\"" _ "$OUT"
+newhome np3
+STUB_PLUGINS="$(printf 'Installed plugins:\n\n  > memory-notices@other-market\n    Version: 1.0.0\n    Scope: user\n    Status: enabled')" runboot --host testhost --role homelab --yes
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -20
+check "a memory-notices from another marketplace: nothing is installed, the step is not marked as done" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 0 ] && [ ! -e '$H/$PMARK' ]"
+check "... and the summary names the copy that is there" bash -c "grep -qF 'plugin: left out, memory-notices@other-market is installed already' <<<\"\$1\"" _ "$(sumpart)"
+check "... and says how to see whether that copy is switched on, and for every project" bash -c "grep -q 'claude plugin list.*enabled.*Scope: user' <<<\"\$1\"" _ "$(sumpart)"
+check "the plan doesn't promise the plugin" bash -c "grep -q 'plugin: memory-notices@claude-utils, unless' <<<\"\$1\"" _ "$(planpart)"
+newhome np4
+STUB_PLUGINS="$(printf '  > memory-notices@claude-utils\n  > my-memory-notices@other-market\n  > memory-notices-extra@other-market')" runboot --host testhost --role homelab --yes
+check "our own copy and plugins with a longer name don't count as another copy" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -qF 'plugin: memory-notices@claude-utils' <<<\"\$1\"" _ "$(sumpart)"
+newhome np5
+STUB_PLUGIN_LIST_FAIL=1 runboot --host testhost --role homelab --yes
+check "claude can't list its plugins: a warning, and the install goes on as before" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -q 'WARNING: .*cannot tell whether another memory-notices' <<<\"\$1\" && grep -q 'look for a second memory-notices' <<<\"\$2\"" _ "$OUT" "$(sumpart)"
+newhome np7
+STUB_PLUGIN_LIST_FAIL=2 runboot --host testhost --role homelab --yes
+check "an empty list counts as no list" bash -c "[ $RC -eq 0 ] && [ $(plugcalls) -eq 2 ] && grep -q 'WARNING: .*cannot tell whether another memory-notices' <<<\"\$1\"" _ "$OUT"
+newhome np6
+runboot --host testhost --role homelab --dry-run
+check "a dry run asks claude nothing and says that a real run looks first" bash -c "[ $RC -eq 0 ] && [ ! -s '$STUB_DIR/claude.log' ] && grep -q 'would look first whether another marketplace' <<<\"\$1\" && grep -q 'plugin: would be memory-notices@claude-utils' <<<\"\$2\"" _ "$OUT" "$(sumpart)"
+check "usage text and docs name --no-plugin" bash -c "grep -q -- '--no-plugin' <<<\"\$1\" && grep -q -- '\[--no-plugin\]' '$ROOT/docs/bootstrap.md'" _ "$HELPOUT"
+
 quick_exit
 
 # ============================ homelab ==========================================
@@ -1141,6 +1310,10 @@ check "app variant: ambient banner, org-token banner computed after the build" b
 check "app variant: init and doctor get the minted --token-file" bash -c "grep -qE 'init .*--token-file [^ ]*/org-token' '$STUB_DIR/memsync.log' && grep -qE 'doctor --org example-org --token-file [^ ]*/org-token' '$STUB_DIR/memsync.log'"
 check "app variant: org token not on disk, output or other envs" bash -c "! grep -rIl -- '$ORGTOK' '$H' '$STUB_DIR/gh.log' '$STUB_DIR/gh.who' '$STUB_DIR/memsync.log' && ! printf '%s' \"\$1\" | grep -qF -- '$ORGTOK' && [ \$(grep -v ':0\$' '$STUB_DIR/env.log' | wc -l) -eq 0 ]" _ "$OUT"
 check "app variant: no token command left in a daemon-read config" bash -c "! grep -rIlE 'githubTokenCmd|app-token' '$H/.claudesync.d'"
+: >"$BASE/fakeapi.log"; : >"$STUB_DIR/memsync.log"
+runboot --host testhost --role homelab --dry-run
+check "app dry run on a host that has the binary: mints no token" bash -c "! grep -q POST '$BASE/fakeapi.log' && ! grep -q app-token '$STUB_DIR/memsync.log'"
+check "app dry run on a host that has the binary: the plan says the repos were not checked" bash -c "printf '%s\n' \"\$1\" | grep '^    mem-personal ' | grep -q 'not checked: .*app'" _ "$OUT"
 newhome oa5
 appsetup
 STUB_INSTALL_OWNERS="$(printf 'example-org\nAcme-Client')" runboot --host testhost --role homelab --yes --org-app testapp
@@ -1398,10 +1571,81 @@ pjrun --project nosuch --project beta
 check "an unknown --project name is an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha.*beta\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --skip-project nosuch
 check "an unknown --skip-project name is an error too" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\"" _ "$OUT"
-pjrun --project alpha --skip-project beta
-check "--project with --skip-project is a usage error (exit 2)" bash -c "[ $RC -eq 2 ] && printf '%s\n' \"\$1\" | grep -q 'mutually exclusive' && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
+selected() { # selected skipped: what the plan says was chosen, to the end of the line
+  [ "$RC" -eq 0 ] && grep -qx "  selected projects: $1" <<<"$OUT" && grep -qx "  skipped by choice: $2" <<<"$OUT"
+}
+pjhome sel6 alpha beta gamma
+pjrun --dry-run --project alpha --project beta --skip-project beta
+check "--project with --skip-project: the named ones, less the skipped one" selected alpha "beta gamma"
+pjrun --dry-run --skip-project Beta --project alpha --project beta
+check "--skip-project before --project, in another case: the same choice" selected alpha "beta gamma"
+pjrun --dry-run --project alpha --skip-project beta
+check "--skip-project of a project that --project does not name: no error, it stays out" selected alpha "beta gamma"
+pjrun --dry-run --project alpha --skip-project alpha
+check "one name in both flags: --skip-project wins" selected none "alpha beta gamma"
+pjrun --project alpha --skip-project nosuch
+check "both flags, one name unknown: an error that lists the known names, and nothing is created" bash -c "[ $RC -eq 1 ] && printf '%s\n' \"\$1\" | grep -qE \"unknown project 'nosuch' .*alpha\" && ! grep -q 'repo create' '$STUB_DIR/gh.log'" _ "$OUT"
 pjrun --project Alpha --dry-run
 check "project names match case-insensitively, as repo names are lowercased" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q 'selected projects: alpha'" _ "$OUT"
+pjhome sel5 alpha beta gamma
+pjrun --project alpha --project beta --skip-project beta
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -8
+check "both flags (real run): only what is named and not skipped gets a repo, a key, a sync dir and a route" bash -c "[ $RC -eq 0 ] && [ \"$(created)\" = 'mem-project-alpha mem-project-code-workspace ' ] && [ \"$(routed)\" = 'alpha' ] && [ -e '$H/.ssh/mem-project-alpha_ed25519' ] && [ -e '$H/.claudesync.d/project-alpha' ] && [ ! -e '$H/.ssh/mem-project-beta_ed25519' ] && [ ! -e '$H/.claudesync.d/project-beta' ] && [ ! -e '$H/.ssh/mem-project-gamma_ed25519' ] && [ ! -e '$H/.claudesync.d/project-gamma' ]"
+
+echo "--- the dry run's plan says for every repo what would happen to it"
+planline() { printf '%s\n' "$OUT" | sed -n '/repos (private, in/,/deploy keys/p' | grep "^    $1 "; }
+planned() { planline "$1" | grep -qF -- "; $2"; }
+repostate() { # name [file...]: the repo exists; with files, they are its root listing
+  local n="$1" f sep=""; shift
+  echo '{"private": true, "visibility": "private"}' >"$STUB_DIR/ghstate/$n.json"
+  [ $# -gt 0 ] || return 0
+  { printf '['; for f in "$@"; do printf '%s{"name": "%s"}' "$sep" "$f"; sep=", "; done; printf ']\n'; } >"$STUB_DIR/ghstate/$n.contents"
+}
+pjhome lbl alpha beta gamma delta epsilon zeta eta theta iota kappa lambda
+repostate mem-personal .age-recipients .gitattributes .gitignore projects
+repostate mem-project-epsilon .age-recipients .gitattributes .gitignore
+repostate mem-project-zeta .age-recipients projects
+echo '{"private": false, "visibility": "public"}' >"$STUB_DIR/ghstate/mem-project-zeta.json"
+repostate mem-project-eta; echo 'no list' >"$STUB_DIR/ghstate/mem-project-eta.contents"
+repostate mem-project-theta .age-recipients .gitattributes .gitignore
+repostate mem-project-kappa .age-recipients .gitattributes .gitignore joins
+repostate mem-project-lambda .age-recipients projects
+repostate mem-project-beta
+repostate mem-project-gamma .age-recipients .gitattributes .gitignore
+repostate mem-project-delta README.md
+mkdir -p "$H/.local/state/claude-memsync-bootstrap"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-epsilon"
+: >"$H/.local/state/claude-memsync-bootstrap/testmac.init.project-iota"; : >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-theta"
+: >"$H/.local/state/claude-memsync-bootstrap/testmac.initing.project-lambda"
+mkdir -p "$H/.claudesync.d/project-epsilon" "$H/.claudesync.d/project-iota"
+ORGARGS=(--org-token-cmd "secret-tool read x"); pjrun --dry-run; ORGARGS=(--org-token-file "$BASE/orgtoken")
+[ "$RC" -eq 0 ] || echo "$OUT" | tail -8
+check "a repo with recipients and notes: would join" planned mem-personal "would join"
+check "a repo that is not there: would create" planned mem-project-alpha "would create"
+check "a repo that is there and empty: would set up" planned mem-project-beta "would set up"
+check "a repo with nothing but init files: likely to fail" planned mem-project-gamma "likely to fail"
+check "a repo with files and no recipient list: will fail" planned mem-project-delta "will fail"
+check "a repo this script has set up on this host: already set up" planned mem-project-epsilon "already set up"
+check "a repo that is not private: will fail, whatever it holds" planned mem-project-zeta "will fail: it is not private"
+check "a file list that is no list: not checked" planned mem-project-eta "not checked"
+check "a repo whose set-up here did not finish: the reason stays, and the line says that the host may be this one" planned mem-project-theta "likely to fail: another host set it up but has pushed no notes yet (an earlier run here did not finish, so that host may be this one)"
+check "a repo with notes whose set-up here did not finish: would join, and the line says so" planned mem-project-lambda "would join: a member host has to accept (an earlier run here did not finish)"
+check "a repo that was set up here and is gone: would create it again, then likely fail" planned mem-project-iota "would create it again, then likely fail: it was set up on this host"
+check "join requests are not notes: likely to fail" planned mem-project-kappa "likely to fail"
+check "the plan does not print the org token, nor pass it as an argument" bash -c "! printf '%s\n' \"\$1\" | grep -qF -- '$ORGTOK' && ! grep -qF -- '$ORGTOK' '$STUB_DIR/gh.log'" _ "$OUT"
+check "no line of a dry run's plan says 'created if missing'" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'created if missing'" _ "$OUT"
+check "the token command does not run once per repo" bash -c "[ \$(wc -l <'$STUB_DIR/tool.log') -le 3 ]"
+check "the labels come from reads only: every gh call of the dry run is one of the known reads" bash -c "grep -q '^gh api repos/' '$STUB_DIR/gh.log' && ! grep -vE '^gh (auth status|api user/orgs --paginate --jq [^ ]+|api repos/example-org/[a-z-]+(/contents)?)\$' '$STUB_DIR/gh.log'"
+STUB_NO_CONTENTS=1 pjrun --dry-run
+check "a token that may not read contents: not checked, and the dry run goes on" bash -c "[ $RC -eq 0 ]"
+check "a token that may not read contents: the line says so" planned mem-personal "not checked"
+STUB_401=1 pjrun --dry-run
+check "GitHub does not answer: not checked, never 'would create'" bash -c "[ $RC -eq 0 ]"
+check "GitHub does not answer: the line of a repo says so" planned mem-project-alpha "not checked"
+STUB_401=3 pjrun --dry-run
+check "a rate limit whose text holds the digits 404: not checked" planned mem-project-alpha "not checked"
+newhome lblapp
+ORGARGS=(); runboot --host testhost --role homelab --dry-run --org-app memsync-admin --org-app-id 12345 --org-app-key-cmd "cat $BASE/app.pem"; ORGARGS=(--org-token-file "$BASE/orgtoken")
+check "--org-app before the first build: no token yet, so not checked" planned mem-personal "not checked"
 
 echo "--- --jobs: bounds"
 pjhome jb alpha
@@ -1597,7 +1841,7 @@ STUB_JOINREQ_ALREADY=2 runboot --host testhost --role homelab --yes
 check "a line that merely contains the already-a-recipient words is not taken for the real message" bash -c "[ $RC -ne 0 ] && printf '%s\n' \"\$1\" | grep -q 'printed no .fingerprint'" _ "$OUT"
 newhome an2
 ORGARGS=(--org-token-cmd "secret-tool read vault://vault/item/field")
-STUB_401=2 BOOTSTRAP_TOKEN_AGE_BONUS=3600 runboot --host testhost --role homelab --yes
+STUB_401=2 BOOTSTRAP_RETRY_WAITS="0 0" BOOTSTRAP_TOKEN_AGE_BONUS=3600 runboot --host testhost --role homelab --yes
 ORGARGS=(--org-token-file "$BASE/orgtoken")
 check "a failure that merely contains 401 inside another number (port 4010) is not an expired token" bash -c "[ $RC -ne 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'probably expired'" _ "$OUT"
 
@@ -1662,6 +1906,9 @@ check "PROJECTS=\"alpha beta\" becomes two --project flags: those two are select
 pjdoc doc-pj2
 DOC_WS="$H/code" DOC_SKIP="alpha" rundoc 3
 check "SKIP_PROJECTS=\"alpha\" becomes --skip-project: the other two are selected" bash -c "[ $RC -eq 0 ] && printf '%s\n' \"\$1\" | grep -q 'selected projects: beta gamma' && printf '%s\n' \"\$1\" | grep -q 'skipped by choice: alpha'" _ "$OUT"
+pjdoc doc-pj3
+DOC_WS="$H/code" DOC_PROJECTS="alpha beta" DOC_SKIP="beta" rundoc 3
+check "PROJECTS=\"alpha beta\" with SKIP_PROJECTS=\"beta\": alpha is selected, the other two are skipped by choice" selected alpha "beta gamma"
 pjdoc doc-pj4
 DOC_WS="$H/code" DOC_LITERAL=1 rundoc 3
 check "the doc's own empty defaults (PROJECTS=\"\", SKIP_PROJECTS=\"\") run as written: nothing skipped by choice" bash -c "[ $RC -eq 0 ] && ! printf '%s\n' \"\$1\" | grep -q 'skipped by choice'" _ "$OUT"
@@ -2015,12 +2262,13 @@ done
 # it lands on origin as hybrid ciphertext that decrypts back.
 echo "--- rekey-pq --all: the restarted daemon syncs a new note as hybrid ciphertext"
 printf 'written after the rekey\n' >"$RKC/-p1/memory/after-rekey.md"
-HOME="$H" GIT_CONFIG_NOSYSTEM=1 timeout 25 "$REAL/claude-memsync" run -config "$H/.claudesync.d/alpha/config.json" -skip-quiet-window >"$BASE/rk-run.log" 2>&1 || true
+HOME="$H" GIT_CONFIG_NOSYSTEM=1 service_run 25 "$BASE/rk-run.log" "$REAL/claude-memsync" run -config "$H/.claudesync.d/alpha/config.json" -skip-quiet-window
 RKN="projects/-p1/memory/after-rekey.md"
 check "rekey: the new note reached origin" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file -e main:$RKN"
 check "rekey: ... as hybrid-only ciphertext" bash -c "b=\$(git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN | head -c 600); printf '%s' \"\$b\" | grep -aq -- '-> mlkem768x25519' && ! printf '%s' \"\$b\" | grep -aq -- '-> X25519'"
 check "rekey: ... which decrypts to the note" bash -c "git -C '$BASE/remotes/rk-alpha.git' cat-file blob main:$RKN >'$BASE/rk-new.blob' && [ \"\$(cd '$H/.claudesync.d/alpha' && HOME='$H' '$REAL/claude-memsync' age-textconv '$BASE/rk-new.blob')\" = 'written after the rekey' ]"
 check "rekey: the notes read back byte for byte" bash -c "diff <(cat '$RKC/-p1/memory/two.md') '$H/.claudesync.d/alpha/projects/-p1/memory/two.md'"
+service_words
 
 # An upgrade: a second build is bootstrapped over the first and the daemon
 # restarts. git runs whatever program the clone's config names, so the filters
@@ -2069,9 +2317,10 @@ else
   check "upgrade: second bootstrap exits 0" [ "$RC" -eq 0 ]
   check "upgrade: status warns that the filters run the old build" bash -c "printf '%s' \"\$1\" | grep -q 'harness-A'" _ "$OUT"
   # The daemon's start-up refresh (a foreground run, stopped once it is up).
-  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" timeout 10 "$UPD/realB/claude-memsync" run --skip-quiet-window >"$UPD/run.log" 2>&1 || true
+  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" service_run 10 "$UPD/run.log" "$UPD/realB/claude-memsync" run --skip-quiet-window
   check "upgrade: the restarted daemon repoints the filter at build B" bash -c "git -C '$SYNC' config --get filter.memage.process | grep -q '$UPD/realB/claude-memsync'"
   check "upgrade: the merge drivers follow" bash -c "git -C '$SYNC' config --get merge.memtext.driver | grep -q '$UPD/realB/claude-memmerge'"
+  service_words
   # After the upgrade a commit and a sync must work end to end through the new
   # build's filter, against recipients that carry "# host:" labels.
   check "upgrade: the recipients file carries a host label" bash -c "grep -q '# host:testhost' '$SYNC/.age-recipients'"
@@ -2085,13 +2334,14 @@ else
   FOLD="$(printf '%s' "$H" | sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$H/.claude/projects/$FOLD/memory"
   printf 'synced by the upgraded daemon\n' >"$H/.claude/projects/$FOLD/memory/daemon.md"
-  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" timeout 25 "$UPD/realB/claude-memsync" run --skip-quiet-window >"$UPD/run2.log" 2>&1 || true
+  HOME="$H" PATH="$STUBS:$PATH" STUB_DIR="$STUB_DIR" service_run 25 "$UPD/run2.log" "$UPD/realB/claude-memsync" run --skip-quiet-window
   check "upgrade: the daemon on build B syncs a new note to the remote as ciphertext" bash -c "
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file -e main:projects/$FOLD/memory/daemon.md &&
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file blob main:projects/$FOLD/memory/daemon.md | head -c 40 | grep -aq 'age-encryption.org'"
   check "upgrade: ... which decrypts back to the note" bash -c "
     git -C '$BASE/remotes/mem-infra-homelab.git' cat-file blob main:projects/$FOLD/memory/daemon.md >'$UPD/daemon.blob' &&
     [ \"\$(cd '$SYNC' && '$UPD/realB/claude-memsync' age-textconv '$UPD/daemon.blob')\" = 'synced by the upgraded daemon' ]"
+  service_words
   unset HROOT REAL_RUN
 fi
 

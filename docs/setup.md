@@ -271,11 +271,12 @@ work.)
 
 **Many checkouts.** A host with dozens of own checkouts gets one project repo
 each, which is slow one at a time. Choose which: `--project <name>` (repeatable)
-keeps only the named checkouts, `--skip-project <name>` leaves some out (not
-both; a name is the repo name shown in the plan, and an unknown one is an
-error that lists the known ones). `--jobs <N>` (1 to 8, default 4) runs the
-per-repo steps (create, deploy key, test, init) N at a time; the output stays in
-plan order and a failed repo is reported after the others finish, with exit 1.
+keeps only the named checkouts, `--skip-project <name>` leaves some out (with
+both, the named ones less the skipped ones; a name is the repo name shown in the
+plan, and an unknown one is an error that lists the known ones). `--jobs <N>`
+(1 to 8, default 4) runs the per-repo steps (create, deploy key, test, init) N at
+a time; the output stays in plan order and a failed repo is reported after the
+others finish, with exit 1.
 See [bootstrap.md](bootstrap.md).
 
 **Exit codes:** 0 ok, 1 error (a missing prerequisite, a refused file or state,
@@ -283,7 +284,8 @@ a failed step), 2 usage (an unknown, missing, malformed or conflicting
 argument; the full list is in [bootstrap.md](bootstrap.md#exit-codes)), 3 paused. Exit 3
 means it needs a human before it can go on, today because the
 `--check-key-file` does not exist yet; it says exactly what to do and changes
-nothing. Do that and run the same command again. A host without a password
+nothing, except that `--delete-org-token-file` still deletes the token file. Do
+that and run the same command again. A host without a password
 manager uses a token file instead of `--org-app` (`--org-token-file <path>
 --delete-org-token-file`; a dry run keeps the file, a real run deletes it, the
 token expires about an hour after it was minted); the flow, the full prerequisite
