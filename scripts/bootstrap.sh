@@ -5,15 +5,15 @@
 #                [--sha <commit>] [--prebuilt-dir <dir>]
 #                [--workspace <dir>]... [--own-owner <owner>]...
 #                [--keep-out-owner <owner>]... [--keep-out-term <term>]...   (optional)
-#                [--project <name>]... | [--skip-project <name>]...   (optional, personal-dev: which
-#                  checkouts get a mem-project repo, by repo name as the plan shows it; not both)
+#                [--project <name>]... [--skip-project <name>]...   (optional, personal-dev: which
+#                  checkouts get a mem-project repo, by repo name as the plan shows it; skip wins)
 #                [--jobs <1-8>]   (per-repo steps at once; default 4)
 #                [--repo-url <url>]
 #                --org-token-file <path> [--delete-org-token-file]
 #                  | --org-token-cmd "<argv>" | --org-app <name>
 #                [--org-app-id <id> --org-app-key-cmd "<argv>"]
 #                [--check-app <name> --check-app-id <id> --check-key-file <path>]
-#                [--allow-org <org>]... [--dry-run] [--yes]
+#                [--allow-org <org>]... [--no-plugin] [--dry-run] [--yes]
 #
 # Exit codes: 0 ok, 1 error, 2 usage, 3 paused (needs a human; run it again).
 #
@@ -710,11 +710,14 @@ else:
 
 # check_key_pause: the per-host check key has to be minted by a human in the
 # GitHub UI. When the file is not there, say exactly how and exit 3 (paused,
-# needs a human) before anything is changed; the same command resumes.
+# needs a human) before anything is changed; the same command resumes. A dry run
+# goes on without the file: it shows the plan, which says where the real run pauses.
+CHECK_KEY_MISSING=0
 check_key_pause() {
   local f="$CHECK_KEY_FILE"
   case "$f" in /*) ;; *) udie "--check-key-file must be an absolute path" ;; esac
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then   # fs-ok: pauses when the check key is not there; a stat error pauses too (the stricter way), the key checks follow
+    if [ "$DRY_RUN" -eq 1 ]; then CHECK_KEY_MISSING=1; return 0; fi
     {
       printf 'PAUSED: the check key %s does not exist yet. Nothing has been changed.\n' "$f"
       printf 'A human has to create it:\n'
@@ -724,6 +727,7 @@ check_key_pause() {
       printf '  4. chmod 600 %s\n' "$f"
       printf '  5. Delete the download from wherever the browser put it.\n'
       printf '  6. Rerun the same command.\n'
+      [ "$DELETE_TOKEN_FILE" -eq 0 ] || printf 'The org token file %s is deleted now, as --delete-org-token-file asks: copy a new one before you rerun.\n' "$ORG_TOKEN_FILE"
     } >&2
     exit 3
   fi
@@ -840,6 +844,7 @@ jr_kill_all() { # stop every job still running, with its children; wait for them
 # a dry run leaves it, so the same token serves the dry run and the real run).
 # ---------------------------------------------------------------------------
 DELETE_TOKEN_FILE=0 TOKEN_FILE_ARMED=0
+NO_PLUGIN=0
 secure_delete() { # file: remove it; where shred exists, overwrite it first as an extra (SSDs and APFS give no guarantee)
   local f="$1"
   [ -e "$f" ] || [ -L "$f" ] || return 0   # fs-ok: only decides whether there is something to delete
@@ -953,6 +958,7 @@ while [ $# -gt 0 ]; do
     --allow-org)  [ $# -ge 2 ] || usage; ALLOW_ORGS+=("$(lower "$2")"); shift 2 ;;
     --split-args-json) [ $# -ge 2 ] || usage; split_args json "$2"; exit $? ;;   # test hook
     --delete-org-token-file) DELETE_TOKEN_FILE=1; shift ;;
+    --no-plugin)  NO_PLUGIN=1; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
     --yes)        YES=1; shift ;;
     -h | --help)  usage ;;
@@ -982,9 +988,6 @@ validate_flags() {
   re='^[A-Za-z0-9][A-Za-z0-9-]*$'
   [[ $ORG =~ $re ]] || udie "bad --org '$ORG'"
   guard_ok org_not_kept_out "$ORG" || udie "${GUARD_REASON:-$GUARD_WHY}"
-  if [ ${#PROJECTS_SEL[@]} -gt 0 ] && [ ${#SKIP_PROJECTS[@]} -gt 0 ]; then
-    udie "--project and --skip-project are mutually exclusive: name the projects to keep, or the ones to leave out"
-  fi
   if [ "$ROLE" != personal-dev ] && [ $((${#PROJECTS_SEL[@]} + ${#SKIP_PROJECTS[@]})) -gt 0 ]; then
     udie "--project / --skip-project choose among discovered checkouts, which only --role personal-dev has"
   fi
@@ -992,6 +995,9 @@ validate_flags() {
     [1-8]) ;;
     *) udie "--jobs must be an integer from 1 to 8 (got '$JOBS')" ;;
   esac
+  re='^ *[0-9]+( +[0-9]+)* *$'
+  [ -z "${BOOTSTRAP_RETRY_WAITS:-}" ] || [[ $BOOTSTRAP_RETRY_WAITS =~ $re ]] ||
+    udie "BOOTSTRAP_RETRY_WAITS must be whole seconds with spaces between them, like '5 15' (got '$BOOTSTRAP_RETRY_WAITS')"
   for v in "$ORG_TOKEN_FILE" "$ORG_TOKEN_CMD" "$ORG_APP"; do [ -z "$v" ] || n_tok=$((n_tok + 1)); done
   [ "$n_tok" -le 1 ] || udie "give only one of --org-token-file, --org-token-cmd or --org-app"
   [ "$n_tok" -eq 1 ] || udie "--org-token-file <path>, --org-token-cmd \"<argv>\" or --org-app <name> is required: every org operation uses that token, never the ambient gh login"
@@ -1318,10 +1324,10 @@ check_key_file() { guard check_key_ok "$CHECK_KEY_FILE"; }
 preflight() {
   step "a. Preflight"
   gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
-  [ -z "$CHECK_APP" ] || check_key_file
+  [ -z "$CHECK_APP" ] || [ "$CHECK_KEY_MISSING" -eq 1 ] || check_key_file
   admin_entry_add
   check_org_scope
-  command -v claude >/dev/null || warn "claude not found on PATH; the plugin step will be skipped"
+  [ "$NO_PLUGIN" -eq 1 ] || command -v claude >/dev/null || warn "claude not found on PATH; the plugin step will be skipped"
 
   # Predecessor writers: refuse while any is configured or active.
   guard no_old_config 
@@ -1453,6 +1459,7 @@ $ws" seen="" checkouts
   done <<<"$checkouts"
   say "  own projects found:${seen:- none}"
   # --project / --skip-project: every name must be one of the checkouts found.
+  # With both, a project is planned when it is named and not skipped.
   for x in ${PROJECTS_SEL[@]+"${PROJECTS_SEL[@]}"} ${SKIP_PROJECTS[@]+"${SKIP_PROJECTS[@]}"}; do
     chose=1
     in_list "$x" ${c_repo[@]+"${c_repo[@]}"} || die "unknown project '$x' (known:${seen:- none})"
@@ -1474,18 +1481,87 @@ $ws" seen="" checkouts
   if [ "$chose" -eq 1 ]; then
     say "  selected projects:${seen:- none}"
     say "  skipped by choice:${skipped:- none}"
-    CHOICE_NOTE="projects: ${#R_KEYS[@]} repos planned; skipped by choice:${skipped:- none}"
+    CHOICE_NOTE="projects: ${#R_KEYS[@]} repos planned in all; skipped by choice:${skipped:- none}"
   fi
   if [ -n "$NOT_SYNCED" ]; then say "  not synced:"; printf '%s' "$NOT_SYNCED"; fi
   say "  related suggestions: not built yet"
 }
 
+# repo_outlook <index> <org token>: what the real run would do with this repo, as
+# far as reading GitHub tells. Dry run only, and only GET calls. A question that
+# is not answered is said to be open, never taken for "not there".
+repo_outlook() {
+  { set +x; } 2>/dev/null
+  local name="${R_NAMES[$1]}" key="${R_KEYS[$1]}" out v
+  if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name" 2>&1)"; then
+    if ! printf '%s' "$out" | grep -qF 'HTTP 404'; then printf 'not checked: GitHub did not say whether it exists'
+    elif done_p "init.$key"; then printf 'would create it again, then likely fail: it was set up on this host, but the org token sees no such repo now'
+    else printf 'would create: the org token sees no such repo'; fi
+    return 0
+  fi
+  v="$(printf '%s' "$out" | python3 -I -c "$G_PY_PRIVATE")" || v=""
+  case "$v" in
+    PRIVATE) ;;
+    NOTPRIVATE) printf 'will fail: it is not private'; return 0 ;;
+    *) printf 'not checked: cannot tell whether it is private'; return 0 ;;
+  esac
+  if done_p "init.$key"; then printf 'already set up on this host'; return 0; fi
+  if ! out="$(GH_TOKEN="$2" gh api "repos/$ORG/$name/contents" 2>&1)"; then
+    if printf '%s' "$out" | grep -qi 'repository is empty'; then printf 'would set up: it exists and is empty'; else printf 'not checked: it exists, but its files cannot be read'; fi
+    return 0
+  fi
+  v="$(printf '%s' "$out" | python3 -I -c '
+import json, sys
+try:
+    names = {e["name"] for e in json.load(sys.stdin)}
+except Exception:
+    print("not checked: it exists, but its file list cannot be understood")
+    sys.exit(0)
+if ".age-recipients" not in names:
+    print("will fail: it holds files but no .age-recipients")
+elif names <= {".age-recipients", ".gitattributes", ".gitignore", "joins"}:
+    print("likely to fail: another host set it up but has pushed no notes yet")
+else:
+    print("would join: a member host has to accept")')" || v="not checked: it exists, but its file list cannot be understood"
+  # begun here and not finished: the host that set it up may be this one
+  if done_p "initing.$key"; then
+    case "$v" in
+      would\ join*) v="$v (an earlier run here did not finish)" ;;
+      likely*) v="$v (an earlier run here did not finish, so that host may be this one)" ;;
+    esac
+  fi
+  printf '%s' "$v"
+}
+
+# plan_outlooks: R_OUTLOOK for every repo. The token is read once and held in a
+# variable: a dry run writes nothing, and a token command may ask a human. The
+# token of an app is not read at all: that would mint one, which is a change.
+R_OUTLOOK=()
+plan_outlooks() {
+  { set +x; } 2>/dev/null
+  local i v t="" why=""
+  if [ -n "$ORG_APP" ]; then
+    why="not checked: the org token comes from the app, and a dry run does not mint one"
+  elif ! t="$(org_token)" || [ -z "$t" ]; then
+    why="not checked: cannot read the org token"
+  fi
+  for i in "${!R_KEYS[@]}"; do
+    v="$why"
+    [ -n "$v" ] || v="$(repo_outlook "$i" "$t")" || v=""
+    R_OUTLOOK+=("${v:-not checked: the look at GitHub failed}")
+  done
+  t=""
+}
+
 confirm_plan() {
+  [ "$DRY_RUN" -eq 0 ] || plan_outlooks
   step "Plan"
   org_banner
-  local i
+  local i deletes=""
+  [ "$DELETE_TOKEN_FILE" -eq 0 ] || deletes="; that pause deletes the org token file too, so create the key first"
+  [ "$CHECK_KEY_MISSING" -eq 0 ] || say "  the check key $CHECK_KEY_FILE does not exist yet: the real run pauses there (exit 3), before it sets anything up, and says how to create it$deletes"
   say "  repos (private, in $ORG):"
-  for i in "${!R_KEYS[@]}"; do say "    ${R_NAMES[$i]}  (key ${R_KEYS[$i]}, kind ${R_KINDS[$i]}; created if missing)"; done
+  for i in "${!R_KEYS[@]}"; do say "    ${R_NAMES[$i]}  (key ${R_KEYS[$i]}, kind ${R_KINDS[$i]}; ${R_OUTLOOK[$i]:-created if missing})"; done
   say "  deploy keys (one per repo, titled '$HOST'):"
   for i in "${!R_KEYS[@]}"; do say "    ~/.ssh/${R_NAMES[$i]}_ed25519"; done
   say "  routes: home folder -> $HOME_KEY (exact pin); default deny"
@@ -1495,6 +1571,7 @@ confirm_plan() {
   done
   [ -z "$CHOICE_NOTE" ] || say "  $CHOICE_NOTE"
   say "  encryption: age on every repo, recovery recipient $AGE_RECOVERY"
+  if [ "$NO_PLUGIN" -eq 1 ]; then say "  plugin: left out (--no-plugin)"; else say "  plugin: memory-notices@claude-utils, unless another copy is there or it can't be installed here (the summary says which)"; fi
   if [ ${#REACH_ORGS[@]} -gt 0 ] && [ ${#KEEP_OUT_OWNERS[@]} -eq 0 ]; then
     say "  suggestion: these orgs are reachable and none is kept out; to keep any out, set KEEP_OUT_OWNERS=\"${REACH_ORGS[*]}\" (or pass --keep-out-owner <org>)"
   fi
@@ -1873,7 +1950,7 @@ raise SystemExit(0 if old == new else 1)'
 }
 
 # Runs before any repo or key is created: a plan that no longer matches the
-# routes.json from an earlier run (a new project or workspace) is regenerated
+# routes.json from an earlier run (a project or workspace was added or left out) is regenerated
 # here, or the run stops, rather than creating repos nothing routes to.
 step_routes() {
   step "e. routes.json and denylists"
@@ -1910,7 +1987,7 @@ step_routes() {
     if routes_same "$new"; then say "  routes.json already matches the plan"; return 0; fi
     if done_p routes; then
       regen=1
-      say "  the plan differs from the routes.json written by an earlier run (a new project or workspace): regenerating it; the old one is kept as $ROUTES.bak.<time>"
+      say "  the plan differs from the routes.json written by an earlier run (a project or workspace was added or left out): regenerating it; the old one is kept as $ROUTES.bak.<time>"
     elif [ "$YES" -eq 0 ]; then
       die "$ROUTES already exists and differs from this plan; refusing to overwrite it (pass --yes to replace it, a timestamped .bak.<time> is kept)"
     fi
@@ -1958,20 +2035,64 @@ token_hint() {
   fi
 }
 
+# passing_error <gh output>: an error that goes away by itself: GitHub's "Something went wrong", a 5xx, a
+# connection that broke or ran out of time. Never a refusal (any HTTP 4xx) and never a rate limit, which
+# asking again soon makes worse. No pattern may match a repo's or an owner's name, which the text can hold.
+passing_error() {
+  if printf '%s' "$1" | grep -qiE 'HTTP 4[0-9][0-9]|rate limit'; then return 1; fi
+  printf '%s' "$1" | grep -qiE 'something went wrong while executing|(HTTP|status code:) 50[0234]|(i/o|handshake) timeout|timeout awaiting|\.timeout exceeded|deadline exceeded|timed out|connection (reset|refused)|unexpected EOF|: EOF$|error connecting to'
+}
+
+# The seconds to wait after a passing error: a create is tried once for each number, a look once more.
+RETRY_WAITS="${BOOTSTRAP_RETRY_WAITS:-5 15}"
+
+# repo_there <name>: 0 when the repo exists, 1 when GitHub says that it doesn't. After a passing error it
+# looks again; without an answer it stops the run, so "no answer" is never taken for "not there".
+repo_there() {
+  local out w
+  for w in $RETRY_WAITS ""; do
+    if out="$(org_gh api "repos/$ORG/$1" 2>&1)"; then return 0; fi
+    if ! passing_error "$out"; then
+      if printf '%s' "$out" | grep -q 'HTTP 404'; then return 1; fi
+      break
+    fi
+    [ -z "$w" ] || sleep "$w"
+  done
+  die "cannot look up $ORG/$1: $out $(token_hint "$out")"
+}
+
+# repo_make <name>: create it. After a passing error it first looks whether the repo is there, because the
+# create may have gone through and only its answer was lost; only when GitHub says no is it made again.
+repo_make() {
+  local out w tries=0
+  for w in $RETRY_WAITS; do
+    printf '  $ gh repo create %s --private\n' "$ORG/$1"
+    if out="$(org_gh repo create "$ORG/$1" --private 2>&1)"; then
+      [ -z "$out" ] || printf '%s\n' "$out"
+      return 0
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -eq 1 ] && ! passing_error "$out"; then
+      die "cannot create $ORG/$1: $out $(token_hint "$out")
+  Once the reason is put right it is safe to run the same command again."
+    fi
+    printf '%s\n' "$out" >&2
+    say "  the create failed; looking in $w s whether $1 is there all the same"
+    sleep "$w"
+    if repo_there "$1"; then say "  $1 is there: the create had gone through"; return 0; fi
+  done
+  die "cannot create $ORG/$1: $tries tries failed, and GitHub does not show it to this token: $out
+  It is safe to run the same command again later."
+}
+
 repo_ensure_job() { # index
-  local i="$1" name out
+  local i="$1" name
   name="${R_NAMES[$i]}"
   guard repo_name_ok "$name"
   if [ "$DRY_RUN" -eq 1 ]; then
     say "  would check $ORG/$name, create it with --private if missing, and verify private=true"
   else
-    if out="$(org_gh api "repos/$ORG/$name" 2>&1)"; then
-      say "  $name exists"
-    elif printf '%s' "$out" | grep -qiE 'not found|404'; then
-      run org_gh repo create "$ORG/$name" --private
-    else
-      die "cannot look up $ORG/$name: $out $(token_hint "$out")"
-    fi
+    if repo_there "$name"; then say "  $name exists"; else repo_make "$name"; fi
     check_private "$name"
     say "  $name is private"
   fi
@@ -2181,15 +2302,80 @@ step_home() {
   mark home
 }
 
+# list_plugins asks claude which memory-notices are installed. It sets PLUG_OURS to 1 when ours is there, and
+# PLUG_OTHERS to the ones from other marketplaces: two copies run every hook twice. It returns 1 when claude
+# gives no list.
+PLUG_OURS=0 PLUG_OTHERS=""
+list_plugins() {
+  local list ids id
+  list="$(NO_COLOR=1 claude plugin list </dev/null 2>/dev/null)" || return 1
+  [ -n "$list" ] || return 1
+  ids="$(printf '%s\n' "$list" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^memory-notices@[A-Za-z0-9._-]+$/ && !seen[$i]++) print $i }')"
+  while IFS= read -r id; do
+    case "$id" in
+      "") ;;
+      memory-notices@claude-utils) PLUG_OURS=1 ;;
+      *) PLUG_OTHERS="${PLUG_OTHERS:+$PLUG_OTHERS and }$id" ;;
+    esac
+  done <<<"$ids"
+}
+
+PLUGIN_RESULT="memory-notices@claude-utils"   # for the summary
 step_plugin() {
   step "h. Plugin memory-notices"
-  if done_p plugin; then say "  already installed"; return 0; fi
+  if [ "$NO_PLUGIN" -eq 1 ]; then
+    PLUGIN_RESULT="left out (--no-plugin)"
+    say "  $PLUGIN_RESULT"
+    if done_p plugin; then say "  an earlier run installed it; it stays (to remove it: claude plugin uninstall memory-notices@claude-utils)"; fi
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    PLUGIN_RESULT="would be memory-notices@claude-utils, unless another copy is there"
+    say "  would look first whether another marketplace's memory-notices is installed, and leave this step out if so"
+    if done_p plugin; then say "  an earlier run installed ours; it would be installed again only if it is gone"; return 0; fi
+  elif command -v claude >/dev/null; then
+    if ! list_plugins; then
+      if done_p plugin; then
+        PLUGIN_RESULT="installed by an earlier run, not checked (claude gives no list of its plugins)"
+        say "  $PLUGIN_RESULT"
+        NEXT_STEPS+=("check with /plugin in Claude Code that memory-notices is there and enabled")
+        return 0
+      fi
+      warn "claude gives no list of its plugins: cannot tell whether another memory-notices is installed"
+      NEXT_STEPS+=("look for a second memory-notices in Claude Code (/plugin) and uninstall one of the two: two copies run every hook twice")
+    elif [ -n "$PLUG_OTHERS" ] && [ "$PLUG_OURS" -eq 1 ]; then
+      PLUGIN_RESULT="installed twice, memory-notices@claude-utils and $PLUG_OTHERS"
+      warn "memory-notices is $PLUGIN_RESULT: every hook runs twice if both are enabled"
+      NEXT_STEPS+=("keep one that is enabled and has Scope: user (claude plugin list shows it) and uninstall the others: claude plugin uninstall <name@marketplace>")
+      return 0
+    elif [ -n "$PLUG_OTHERS" ]; then
+      PLUGIN_RESULT="left out, $PLUG_OTHERS is installed already"
+      say "  $PLUGIN_RESULT"
+      NEXT_STEPS+=("check with claude plugin list that $PLUG_OTHERS is enabled and has Scope: user; otherwise some or all sessions here get no memory notices")
+      NEXT_STEPS+=("if you want this repo's plugin instead: uninstall $PLUG_OTHERS (claude plugin uninstall <name@marketplace>), then run this script again")
+      return 0
+    elif done_p plugin; then
+      if [ "$PLUG_OURS" -eq 1 ]; then
+        say "  already installed"
+        NEXT_STEPS+=("check with claude plugin list that memory-notices@claude-utils is enabled and has Scope: user; otherwise some or all sessions here get no memory notices")
+        return 0
+      fi
+      say "  an earlier run installed it, but it is not there any more (to leave it out: --no-plugin)"
+    fi
+  elif done_p plugin; then
+    PLUGIN_RESULT="installed by an earlier run, not checked (claude not found)"
+    say "  $PLUGIN_RESULT"
+    NEXT_STEPS+=("check with /plugin in Claude Code that memory-notices is there and enabled")
+    return 0
+  fi
   if [ "$BUILD_FROM_SOURCE" -eq 0 ] && { [ -z "$SRC" ] || [ ! -d "$SRC/.git" ]; }; then   # fs-ok: false skips the plugin step and says so in the next steps
+    PLUGIN_RESULT="not installed, see the next steps"
     say "  plugin step skipped: a prebuilt install has no source checkout"
     NEXT_STEPS+=("install the plugin from a clone of the matching commit: claude plugin marketplace add <clone> && claude plugin install memory-notices@claude-utils")
     return 0
   fi
   if [ "$DRY_RUN" -eq 0 ] && ! command -v claude >/dev/null; then
+    PLUGIN_RESULT="not installed, see the next steps"
     warn "claude not found; skipping the plugin"
     NEXT_STEPS+=("install Claude Code, then: claude plugin marketplace add $SRC && claude plugin install memory-notices@claude-utils")
     return 0
@@ -2230,6 +2416,7 @@ step_summary() {
   say "  repos:"
   for i in "${!R_NAMES[@]}"; do say "    $ORG/${R_NAMES[$i]} (${R_KINDS[$i]})"; done
   say "  keys created (names only): ${KEYS_CREATED[*]:-none this run}"
+  say "  plugin: $PLUGIN_RESULT"
   say "  doctor: $DOCTOR_RESULT"
   org_banner
   if [ ${#PENDING_JOINS[@]} -gt 0 ]; then
@@ -2237,7 +2424,7 @@ step_summary() {
     for i in "${!PENDING_JOINS[@]}"; do say "    ${PENDING_JOINS[$i]}"; done
   fi
   say "  next:"
-  say "    - run /reload-plugins in each open Claude session, or restart the sessions, so the memory-notices hooks load"
+  [ "$NO_PLUGIN" -eq 1 ] || say "    - run /reload-plugins in each open Claude session, or restart the sessions, so the memory-notices hooks load"
   for i in ${NEXT_STEPS[@]+"${!NEXT_STEPS[@]}"}; do say "    - ${NEXT_STEPS[$i]}"; done
   [ ${#PENDING_JOINS[@]} -eq 0 ] || say "    - after the join is accepted: claude-memsync status"
 }
