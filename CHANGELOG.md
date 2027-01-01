@@ -16,6 +16,8 @@ fork are upstream's own releases.
 - **`--project` and `--skip-project` can be used together**: the bootstrap takes the named projects less the skipped ones, in any order; a name given to both is skipped. The paste prompt's `PROJECTS` and `SKIP_PROJECTS` work the same way. *Fork-only.*
 - **A passing GitHub error no longer ends the bootstrap**: when a look or a create fails with an error that goes away by itself, the script waits, looks whether the repo is there, and makes one more try if GitHub doesn't show it. *Fork-only.*
 - **The bootstrap can leave out its plugin step**: `--no-plugin` skips it, and the script skips it by itself when another marketplace's `memory-notices` is installed, because two copies run every hook twice. Plan and summary say so. *Fork-only.*
+- **A service with one repo starts syncing again by itself**: when its sync loop cannot run, for example because no file watcher is left, the service logs the error, `status` shows it and exits 1, and the loop is started again after 5 seconds, then after longer waits, up to 5 minutes. (`status` reads the default `config.json`; for a service run with another `--config`, look in the log.) `claude-memsync run` does not end with that error when it is stopped meanwhile, and systemd does not record such a stop as unclean: a script that looked at its exit code should ask `status`. *Upstream candidate.*
+- **`init` does not run beside the service**: it takes the lock of the sync dir, as `recipients`, `distill` and `host retire` do. `init --force` is refused while the service runs on the same sync dir; run `claude-memsync stop`, then `init --force`, then `claude-memsync start`. *Upstream candidate.*
 
 ## v0.5.0-ev.3 (2026-12-24)
 

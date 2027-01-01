@@ -14,6 +14,7 @@ import (
 	"github.com/MarimerLLC/claude-utils/internal/agecrypt"
 	"github.com/MarimerLLC/claude-utils/internal/config"
 	"github.com/MarimerLLC/claude-utils/internal/gitwt"
+	"github.com/MarimerLLC/claude-utils/internal/lock"
 	"github.com/MarimerLLC/claude-utils/internal/route"
 	"github.com/MarimerLLC/claude-utils/internal/scrub"
 	syncpkg "github.com/MarimerLLC/claude-utils/internal/sync"
@@ -269,6 +270,22 @@ func bootstrapWith(cfg config.Config, force bool, denylist []byte, enc *encryptS
 	return bootstrapFull(cfg, force, denylist, enc, nil)
 }
 
+// takeInitLock is a seam for tests.
+var takeInitLock = lock.Acquire
+
+// lockForInit takes the sync dir's lock, the one the service holds for its
+// whole life. begun says that init has already cloned or made the repo.
+func lockForInit(syncDir string, begun bool) (*lock.Lock, error) {
+	l, err := takeInitLock(syncDir)
+	if !errors.Is(err, lock.ErrHeld) {
+		return l, err
+	}
+	if begun {
+		return nil, fmt.Errorf("%w. The set-up is not finished; run `claude-memsync stop`, then this command with --force, then `claude-memsync start`", err)
+	}
+	return nil, fmt.Errorf("%w. Nothing was changed; run `claude-memsync stop`, then this command, then `claude-memsync start`", err)
+}
+
 // bootstrapFull is bootstrap with both: optional encryption and the folders it
 // may touch limited by owns.
 func bootstrapFull(cfg config.Config, force bool, denylist []byte, enc *encryptSpec, owns func(string) bool) error {
@@ -289,6 +306,17 @@ func bootstrapFull(cfg config.Config, force bool, denylist []byte, enc *encryptS
 			if len(entries) > 0 {
 				return fmt.Errorf("%s already exists and is non-empty (pass --force to re-use)", cfg.SyncDir)
 			}
+		}
+	}
+
+	// No service may work on the repo meanwhile. The lock file lies in the sync
+	// dir, and git clones only into an empty one: so the lock is taken here if
+	// the file is there, which it is once a service has run, else after the clone.
+	var held *lock.Lock
+	defer func() { held.Release() }()
+	if _, err := os.Lstat(lock.Path(cfg.SyncDir)); err == nil {
+		if held, err = lockForInit(cfg.SyncDir, false); err != nil {
+			return err
 		}
 	}
 
@@ -397,6 +425,14 @@ func bootstrapFull(cfg config.Config, force bool, denylist []byte, enc *encryptS
 	// The same names in .git/info/exclude, which a remote cannot edit.
 	if err := repo.EnsureExclude(gitwt.LocalOnlyExcludes...); err != nil {
 		return fmt.Errorf("write .git/info/exclude: %w", err)
+	}
+
+	// Before config.json, without which no service starts here.
+	if held == nil {
+		var err error
+		if held, err = lockForInit(cfg.SyncDir, true); err != nil {
+			return err
+		}
 	}
 
 	// Step 4: write config.json. A re-init keeps the guard settings of the

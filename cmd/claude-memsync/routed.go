@@ -315,26 +315,17 @@ type running struct {
 	locks  []*lock.Lock
 	loop   *syncpkg.Loop   // set for a single-repo run
 	loops  []*syncpkg.Loop // set for a routed run
-	mu     sync.Mutex
-	err    error
 }
 
-func (r *running) fail(err error) {
-	r.mu.Lock()
-	r.err = errors.Join(r.err, err)
-	r.mu.Unlock()
-}
-
-// Stop ends every loop, waits for them and drops the locks.
+// Stop ends every loop, waits for them and drops the locks. A loop that was
+// down is no error here: its record says so (see superviseLoop).
 func (r *running) Stop() error {
 	r.cancel()
 	r.wg.Wait()
 	for _, l := range r.locks {
 		l.Release()
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.err
+	return nil
 }
 
 // Wait blocks until every loop has ended.
@@ -459,7 +450,8 @@ func refreshEncryption(cfg config.Config) error {
 
 // startSingle runs one Loop on cfg, as before routing existed, but refuses a
 // second daemon on the same sync dir. A repo that fails the private-only
-// check is held until it passes (see awaitPrivate).
+// check is held until it passes (see awaitPrivate). A loop that ends is started
+// again (see superviseLoop).
 func startSingle(ctx context.Context, cfg config.Config) (*running, error) {
 	if err := legacyGuard(cfg); err != nil {
 		return nil, err
@@ -489,9 +481,7 @@ func startSingle(ctx context.Context, cfg config.Config) (*running, error) {
 			}
 			loop.PushAllowed = pushWatch(cfg, log.Printf)
 		}
-		if err := runLoop(ctx, loop); err != nil {
-			r.fail(err)
-		}
+		superviseLoop(ctx, loop, nil)
 	}()
 	return r, nil
 }
@@ -686,14 +676,19 @@ func writeHeld(syncDir, since, reason string) {
 	}
 }
 
+// logPrefix names the repo in a log line; a single repo has no name.
+func logPrefix(name string) string {
+	if name == "" {
+		return ""
+	}
+	return "[" + name + "] "
+}
+
 // awaitPrivate holds a repo whose check failed with first, re-running the
 // check until it passes (true) or ctx ends (false).
 func awaitPrivate(ctx context.Context, name string, cfg config.Config, first error) bool {
 	failed := loopFailedPath(cfg.SyncDir)
-	prefix := ""
-	if name != "" {
-		prefix = "[" + name + "] "
-	}
+	prefix := logPrefix(name)
 	backoff := guardBackoffMin
 	// The record keeps the time the hold began, so a retry of the same failure
 	// leaves it byte-identical and the sessions that heard it are not told again.
@@ -769,6 +764,9 @@ func superviseLoopWith(ctx context.Context, loop *syncpkg.Loop, recheck func(), 
 	backoff := backoffMin
 	failed := loopFailedPath(loop.Cfg.SyncDir)
 	for {
+		if ctx.Err() != nil {
+			return // stopped in the moment the wait ended
+		}
 		if recheck != nil {
 			recheck() // a restart is a moment to look again for a foreign writer
 		}
@@ -783,7 +781,7 @@ func superviseLoopWith(ctx context.Context, loop *syncpkg.Loop, recheck func(), 
 			err = errors.New("loop returned")
 		}
 		msg := strings.SplitN(err.Error(), "\n", 2)[0]
-		log.Printf("[%s] stopped: %s; restarting in %s", loop.Name, msg, backoff)
+		log.Printf("%sstopped: %s; restarting in %s", logPrefix(loop.Name), msg, backoff)
 		_ = os.MkdirAll(filepath.Dir(failed), 0700)
 		_ = os.WriteFile(failed, []byte(time.Now().UTC().Format(time.RFC3339)+" "+msg+"\n"), 0600)
 		if time.Since(started) > loopHealthy {
