@@ -1573,7 +1573,7 @@ say_not_chosen() {
 }
 
 same_name() { # path repo: a checkout that another owner's of the same name keeps out
-  NOT_SYNCED="${NOT_SYNCED}  $1: not synced (there is one memory repo per repo name, and another owner's $2 is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into that memory repo)
+  NOT_SYNCED="${NOT_SYNCED}  $1: not synced (there is one memory repo per repo name, and another owner's $2 is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into the same memory repo as the other's)
 "
 }
 
