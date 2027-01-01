@@ -1564,6 +1564,7 @@ print(" ".join(sorted(r["remote"] for r in d["routes"] if "remote" in r)))' "$H/
 outline() { grep -qxF -- "$1" <<<"$OUT"; }   # this whole line is in the output
 outcount() { grep -cxF -- "$1" <<<"$OUT" || true; }
 listed() { outline "    $H/code/$1  --project $2"; }   # dir name: found, not chosen
+kept_out() { grep -qF -- "  $H/code/$1: not synced (there is one memory repo per repo name, " <<<"$OUT"; }   # dir: another owner's of that name is listed
 handroutes() { # rules: a routes.json with these rules, not written by the script
   mkdir -p "$H/.config/claude-memsync"
   printf '{"repos":{},"routes":[%s],"default":"deny"}\n' "$1" >"$H/.config/claude-memsync/routes.json"
@@ -1663,7 +1664,7 @@ pjrun --project app
 mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
 pjrun
 check "two owners, the unrouted checkout found first: the routed one stays" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
-OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, replace the other's rule in routes.json with one for this remote; its notes then go into the same memory repo)"
+OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into that memory repo)"
 check "... and the other one is listed as not synced" outline "$OTHERL"
 # neither is routed any more: the project whose notes the repo holds still comes before the one found first
 pjrun --skip-project app
@@ -1675,6 +1676,29 @@ check "... and a run without a flag lists it, not the other owner's" \
 pjrun --project app
 check "... its name brings it back, and the repo does not change hands" \
   bash -c '[ "$1" = "0|github.com/gitgat/app" ] && ! grep -q "changes from" <<<"$2"' _ "$RC|$(remotes)" "$OUT"
+# what that line says to do, with the other's rule there, whichever of the two is found first
+for pair in "fnc30 a-other b-mine" "fnc31 b-other a-mine"; do
+  read -r w other mine <<<"$pair"
+  pjhome "$w"; pjremote app
+  mkgit "$H/code/$mine" "git@github.com:gitgat/app.git"
+  pjrun --project app
+  mkgit "$H/code/$other" "git@github.com:example-org/app.git"
+  handroutes '{"remote":"github.com/example-org/app","repo":"project-app"}'
+  pjrun
+  check "a rule put in place of the other's takes this one instead ($other, $mine)" [ "$RC|$(remotes)" = "0|github.com/example-org/app" ]
+  check "... and now the other one is not synced ($other, $mine)" kept_out "$mine"
+done
+# ... and on a new host, where neither has a rule
+pjhome fnc32; pjremote app
+mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
+mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
+pjrun
+check "a new host, two owners: the line does not count on a rule of the other's" \
+  outline "  $H/code/b-mine: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into that memory repo)"
+handroutes '{"remote":"github.com/gitgat/app","repo":"project-app"}'
+pjrun
+check "... a rule for this one takes it, and the other is not synced" \
+  bash -c '[ "$1" = "0|github.com/gitgat/app" ] && grep -qF -- "$2: not synced (" <<<"$3"' _ "$RC|$(remotes)" "$H/code/a-other" "$OUT"
 pjhome fnc19; pjremote app
 handroutes '{"remote":"github.com/example-org/app","repo":"project-app"},{"remote":"github.com/gitgat/app","repo":"project-app"}'
 mkgit "$H/code/a-other" "git@github.com:example-org/app.git"; mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
