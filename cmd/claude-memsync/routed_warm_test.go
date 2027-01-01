@@ -72,7 +72,12 @@ func TestStart_WarmIsBoundedByADeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Stop()
+	defer func() {
+		r.Stop()
+		// The resolution goes on after Stop. Wait for it: it reads the git timeout
+		// and starts the fake git, and the cleanups take both away.
+		set.Router.Warm(claudeFolders(cfgs["projects"].ClaudeProjectsDir))
+	}()
 	if b, _ := os.ReadFile(pids); len(strings.Fields(string(b))) < 4 {
 		t.Fatalf("only %d resolution gits hung; the fixture does not exercise the semaphore", len(strings.Fields(string(b))))
 	}
