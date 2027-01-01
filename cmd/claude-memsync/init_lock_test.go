@@ -204,6 +204,51 @@ func TestInitLock_LateRefusalSaysHowToGoOn(t *testing.T) {
 	}
 }
 
+// A set-up folder need not have a lock file yet. There too, init --force takes
+// the lock before its first change.
+func TestInitLock_FirstInASetUpFolderWithoutALockFile(t *testing.T) {
+	cfg, _ := initFixture(t)
+	if err := bootstrap(cfg, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lock.Path(cfg.SyncDir)); err != nil {
+		t.Fatal(err)
+	}
+	gitConfig := filepath.Join(cfg.SyncDir, ".git", "config")
+	conf, err := os.ReadFile(gitConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := gitOut(t, cfg.SyncDir, "rev-parse", "HEAD")
+
+	old := takeInitLock
+	t.Cleanup(func() { takeInitLock = old })
+	takeInitLock = func(dir string) (*lock.Lock, error) {
+		return nil, fmt.Errorf("%w (%s)", lock.ErrHeld, dir)
+	}
+	again := cfg
+	again.MergeDriverPath = "/nonexistent/other/claude-memmerge"
+	err = bootstrap(again, true, nil)
+	if !errors.Is(err, lock.ErrHeld) {
+		t.Fatalf("init --force went on without the lock: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Errorf("the refusal does not say that nothing was changed: %v", err)
+	}
+	if now, err := os.ReadFile(gitConfig); err != nil || !bytes.Equal(now, conf) {
+		t.Errorf("the refused init changed the git config (%v):\n%s", err, now)
+	}
+	if now := gitOut(t, cfg.SyncDir, "rev-parse", "HEAD"); now != head {
+		t.Error("the refused init moved HEAD")
+	}
+
+	takeInitLock = old
+	if err := bootstrap(again, true, nil); err != nil {
+		t.Errorf("init --force with the lock free: %v", err)
+	}
+	lockIsFree(t, cfg.SyncDir)
+}
+
 // The loop of a sync dir without a repo says to stop the service first.
 func TestInitLock_LoopWithoutARepoSaysStopFirst(t *testing.T) {
 	cfg := config.Defaults()
