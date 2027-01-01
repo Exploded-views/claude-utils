@@ -388,7 +388,13 @@ func (r *Router) defaultRoots(folder string) ([]string, bool) {
 	git := r.Git
 	var head string
 	if git == nil {
-		git = gitOut
+		git = func(dir string, args ...string) (string, error) {
+			out, err := gitOut(dir, args...)
+			if errors.Is(err, errGitTimeout) {
+				r.rootsLate.Store(folder, true)
+			}
+			return out, err
+		}
 		switch h, k := directHEAD(c[0]); k {
 		case directYes:
 			head = h

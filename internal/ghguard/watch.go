@@ -2,6 +2,7 @@ package ghguard
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,22 +14,30 @@ import (
 )
 
 const (
-	// RecheckEvery is the most often a Watch calls the API.
+	// RecheckEvery is the most often a Watch calls the API while the last
+	// success is younger than MaxAge.
 	RecheckEvery = time.Hour
-	stateFile    = "visibility"
+	// retryAfter is the shortest time between two calls past MaxAge.
+	retryAfter = time.Minute
+	stateFile  = "visibility"
 )
 
-// Watch re-checks a repo's visibility at most once an hour, with an ETag so an
-// unchanged repo costs a 304. Allowed reports whether pushing may continue.
+// Watch re-checks a repo's visibility at most once an hour while the last success
+// is younger than MaxAge, with an ETag so an unchanged repo costs a 304. Allowed
+// reports whether pushing may continue.
 // A repo that is no longer private stops pushing (commits stay local). A single
 // API failure keeps the last known state, but pushing also stops (fail closed)
 // after MaxFailures consecutive failures or MaxAge without a successful check.
+// Past MaxAge only a new success lets a push through, so the hour is not waited
+// for: the next calls come after a minute, then two, four and so on up to an
+// hour. An API that says "slow down" (403, 429) is left alone for the hour.
 type Watch struct {
 	C        *Client
 	Owner    string
 	Name     string
-	Now      func() time.Time // defaults to time.Now
-	StateDir string           // where the status file goes (e.g. <sync>/.state)
+	Now      func() time.Time     // the wall clock, defaults to time.Now
+	Up       func() time.Duration // a clock nobody can set, defaults to the process's own
+	StateDir string               // where the status file goes (e.g. <sync>/.state)
 	Logf     func(format string, args ...any)
 
 	// Precheck, when set, runs on every Allowed call (not rate limited); an
@@ -39,8 +48,9 @@ type Watch struct {
 	MaxAge      time.Duration // default 24h
 
 	mu         sync.Mutex
-	last       time.Time
-	lastOK     time.Time
+	last       instant       // the last call of the API
+	lastOK     instant       // the last success
+	retry      time.Duration // the time to the next call past MaxAge, if over retryAfter
 	etag       string
 	notPrivate bool
 	moved      string // identity verdict of the last non-304 answer ("" = ok)
@@ -59,6 +69,44 @@ func (w *Watch) now() time.Time {
 	return time.Now()
 }
 
+// started is where the default Up clock begins.
+var started = time.Now()
+
+// instant is one moment on both clocks: the wall clock runs on while the
+// machine sleeps but can be set, the up clock cannot be set but may stand
+// still in sleep.
+type instant struct {
+	wall time.Time
+	up   time.Duration
+}
+
+func (w *Watch) instant() instant {
+	up := w.Up
+	if up == nil {
+		up = func() time.Duration { return time.Since(started) }
+	}
+	// Round(0) drops the up clock that time.Now carries: Sub would use it and
+	// leave the wall clock out.
+	return instant{wall: w.now().Round(0), up: up()}
+}
+
+// between is the time from a to b, the larger of what the two clocks say, so
+// that hours asleep count and a wall clock set back gains nothing. A wall
+// clock that jumps ahead brings the next check forward; pushing stops only if
+// that check fails too.
+func between(a, b instant) time.Duration {
+	return max(b.wall.Sub(a.wall), b.up-a.up)
+}
+
+// MarkVerified says that the repo was verified private just now, by a check
+// outside the Watch: MaxAge counts from here until a check of the Watch
+// succeeds. Without it, it counts from the first Allowed call.
+func (w *Watch) MarkVerified() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lastOK = w.instant()
+}
+
 func (w *Watch) logf(f string, a ...any) {
 	if w.Logf != nil {
 		w.Logf(f, a...)
@@ -71,7 +119,8 @@ func (w *Watch) ok() bool { return !w.notPrivate && w.moved == "" && !w.stale &&
 func (w *Watch) Allowed() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	now := w.now()
+	at := w.instant()
+	now := at.wall
 	if w.Precheck != nil {
 		if err := w.Precheck(); err != nil {
 			if !w.preBad {
@@ -88,13 +137,9 @@ func (w *Watch) Allowed() bool {
 			w.writeState(w.stateText(now))
 		}
 	}
-	if w.lastOK.IsZero() {
-		w.lastOK = now // the daemon-start check is the baseline
+	if w.lastOK.wall.IsZero() {
+		w.lastOK = at
 	}
-	if !w.last.IsZero() && now.Sub(w.last) < RecheckEvery {
-		return w.ok()
-	}
-	w.last = now
 	maxF, maxAge := w.MaxFailures, w.MaxAge
 	if maxF <= 0 {
 		maxF = 24
@@ -102,25 +147,44 @@ func (w *Watch) Allowed() bool {
 	if maxAge <= 0 {
 		maxAge = 24 * time.Hour
 	}
+	over := between(w.lastOK, at) >= maxAge
+	wait := RecheckEvery
+	if over {
+		wait = max(w.retry, retryAfter)
+	}
+	if !w.last.wall.IsZero() && between(w.last, at) < wait {
+		if over {
+			w.stop(now)
+		}
+		return w.ok()
+	}
+	w.last = at
 
 	repo, etag, unchanged, err := w.C.getRepoCond(w.Owner, w.Name, w.etag)
 	if err != nil {
+		// The limit may have passed during the call.
+		over = over || between(w.lastOK, w.instant()) >= maxAge
 		w.fails++
 		if !w.failLogged {
 			w.failLogged = true
 			w.logf("private-only recheck failed (keeping last known state): %v", err)
 		}
-		if !w.stale && (w.fails >= maxF || now.Sub(w.lastOK) >= maxAge) {
-			w.stale = true
-			w.logf("repo %s/%s could not be verified private for too long: pushing stopped, commits stay local", w.Owner, w.Name)
-			w.writeState("unverifiable since " + now.UTC().Format(time.RFC3339))
-			w.wrote = true
+		var status *StatusError
+		if errors.As(err, &status) && (status.Code == http.StatusForbidden || status.Code == http.StatusTooManyRequests) {
+			// Stays so until a success, also when a later call fails in another way.
+			w.retry = RecheckEvery
+		} else if over {
+			w.retry = min(max(2*w.retry, retryAfter), RecheckEvery)
+		}
+		if over || w.fails >= maxF {
+			w.stop(now)
 		}
 		return w.ok()
 	}
 	w.failLogged = false
 	w.fails = 0
-	w.lastOK = now
+	w.retry = 0
+	w.lastOK = at
 	wasStale := w.stale
 	w.stale = false
 	changed := false
@@ -167,6 +231,17 @@ func (w *Watch) Allowed() bool {
 	return w.ok()
 }
 
+// stop ends pushing until the next success.
+func (w *Watch) stop(now time.Time) {
+	if w.stale {
+		return
+	}
+	w.stale = true
+	w.logf("repo %s/%s could not be verified private for too long: pushing stopped, commits stay local", w.Owner, w.Name)
+	w.writeState("unverifiable since " + now.UTC().Format(time.RFC3339))
+	w.wrote = true
+}
+
 func (w *Watch) stateText(now time.Time) string {
 	switch {
 	case w.notPrivate:
@@ -207,7 +282,7 @@ func (c *Client) getRepoCond(owner, name, etag string) (Repo, string, bool, erro
 		return Repo{}, etag, true, nil
 	}
 	if code != http.StatusOK {
-		return Repo{}, "", false, fmt.Errorf("GitHub API returned HTTP %d for %s/%s", code, owner, name)
+		return Repo{}, "", false, &StatusError{Code: code, What: "for " + owner + "/" + name}
 	}
 	var r Repo
 	if err := json.Unmarshal(b, &r); err != nil {

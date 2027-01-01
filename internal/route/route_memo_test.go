@@ -78,7 +78,7 @@ func memoRouter() *Router {
 	)
 	r := New(f, func(string) bool { return true })
 	r.Logf = func(string, ...any) {}
-	r.SSHHost = func(h string) string { return h }
+	r.SSHHost = func(h string) (string, error) { return h, nil }
 	return r
 }
 

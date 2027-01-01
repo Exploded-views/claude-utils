@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // unfinishedParkFixture is a crash after the park with one saved file lost, so
@@ -47,11 +46,7 @@ func TestPark_StartupSkipsReconcileWhileParkUnfinished(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- f.loop.Run(ctx) }()
-	select {
-	case <-flushed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no startup flush")
-	}
+	awaitStart(t, flushed, done)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)

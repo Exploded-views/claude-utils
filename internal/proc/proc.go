@@ -57,6 +57,10 @@ func Release() {
 	stopped.Store(false)
 }
 
+// Stopped reports that KillAll was called and Run refuses new children: what a
+// child did not say since then means nothing.
+func Stopped() bool { return stopped.Load() }
+
 // Command is exec.Command with HideWindow, and a process group of its own
 // after Group.
 func Command(name string, args ...string) *exec.Cmd {

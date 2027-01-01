@@ -136,13 +136,85 @@ and SSH keys. None require root.
 | `claude-memsync uninstall` | Remove the auto-start hook. |
 | `claude-memsync start` | Start the daemon now. |
 | `claude-memsync stop` | Stop the running daemon. |
-| `claude-memsync status` | Print `running (pid N)`, `stopped` or `service: not installed` (a foreground or dry run), then the routing and per-repo state. Exits non-zero only when a repo is in an error state (its loop keeps failing) or the routes file is unusable. |
+| `claude-memsync status` | Print `running (pid N)`, `stopped` or `service: not installed` (a foreground or dry run), then the routing and per-repo state. Exits non-zero only when a repo is in an error state (its loop keeps failing) or the routes file is unusable. A loop that cannot run, for example because the user has no file watcher left, is shown as `loop stopped, restarting with backoff` with the error; the service starts it again after 5 seconds, then after longer waits, up to 5 minutes. (`status` reads the default `config.json`; for a service run with another `--config`, look in the log.) |
 | `claude-memsync record-stop` | Record an unclean service stop (see [Unclean stop records](#unclean-stop-records)). Always exits 0. |
 | `claude-memsync run` | Run in the foreground (for debugging). |
+| `claude-memsync sync --once` | Pull and push every repo one time and exit. See [Sync once](#sync-once). |
 | `claude-memsync changes --since <rev>` or `--marker <file>` | List memory files changed in the sync repo since a point (`--project`, `--json`, `--limit`, `--update-marker`, `--hook`). See [Telling a running session what changed](#telling-a-running-session-what-changed). |
 | `claude-memsync distill` | Rebuild the distilled-memory catalog index (`--prune`, `--dry-run`, and with several repos `--repo <name>` or `--config <path>`, `--routes <path>`). See [distilling-memories.md](distilling-memories.md). |
 | `claude-memsync log append <file> [text...]` / `log check [--] <file>...` | Append a UTC-minute-stamped line to a decision or state log, or list the lines a prefix filter would skip. See [Decision and state logs](#decision-and-state-logs). |
 | `claude-memsync version [--json]` | Print the version. See [version output](#version-output). |
+
+## Sync once
+
+`claude-memsync sync --once` pulls and pushes every repo of this host one time,
+in the foreground, and exits. It is for a host without the service, or for a
+timer. `--repo <name>` or `--config <path>` picks one repo, `--routes <path>`
+names the routes file, `--timeout <duration>` limits the run and
+`--ignore-foreign-writers` is as for `run`, and also ends a pause (below).
+
+It prints one line per repo on stdout, `<name>: synced` or
+`<name>: failed: <reason>` (the name is `memory` without a routes file); the
+log goes to stderr. `synced` means the repo is level with its remote as far as
+this host may bring it. What the service would log and try again later is a
+failure here. Notes the [scrub](#secret-scrub-and-denylist) holds back are not.
+
+It runs the checks of a service start and takes the same lock. A repo the
+service (or another sync) holds fails at once: the service syncs it by itself,
+and is neither stopped nor started. A service started while a run is going
+fails on the lock and must be started again. A repo that fails the private-only
+check is not retried, and is held as the service holds it. A repo paused because
+of a [foreign writer](#foreignwriters) stays paused when the writer stops, as
+with the service: clean up the copies it left, check that the writer is off,
+then add `--ignore-foreign-writers` to the command one time.
+
+The whole run may take 10 minutes, or what `--timeout` says (`0` for no
+limit). When the time is over, git is killed, and the repo being synced and the
+ones after it fail. The first Ctrl-C (or SIGTERM) lets the repo being synced
+finish, for 60 seconds at most, and skips the rest; a second one stops at once.
+Nobody can type a password during a run: a remote that needs one fails, at the
+latest when the time is over (with `--timeout 0`, an `ssh` that asks for one
+waits until you stop the run). If git is killed while it writes, it can leave
+`.git/index.lock` in the sync folder, and every later run fails and names that
+file: delete it once no git runs there. The next run puts the rest in order: it
+aborts a rebase the kill left stopped, with the local commits kept, and puts
+back the notes that were set aside for the pull. (If the run itself was killed
+while git checked out the files, the rebase can pass for one of yours: then the
+next run names the command that gives it up.)
+
+The folders are routed before the first repo is synced. If git or `ssh` runs
+out of time there, the run's repos fail, so that no pull overtakes a folder
+that was skipped.
+
+Links in a memory folder are never synced.
+
+**Deleted lines.** Nothing watches the files between two runs, so a run that
+finished cleanly stores a hash of each note in the manifest. The next run then
+knows that only this host changed a note, and copies it without a merge. There
+are no hashes after a run that failed (a remote that could not be reached does
+not count), after a run of an earlier version or of the service, on a read-only
+host, or in a repo where the [scrub](#secret-scrub-and-denylist) holds a note
+back. The run after that merges as a service start does: a line removed from
+`MEMORY.md` can come back one time, and a changed note keeps the other text as
+a `.from-remote-*` file.
+
+| Exit | Meaning |
+|---|---|
+| 0 | every repo synced |
+| 1 | a repo failed, or nothing could be loaded |
+| 2 | wrong usage |
+| 130 | stopped by a second interrupt |
+
+A timer, here as a crontab line every half hour:
+
+```sh
+*/30 * * * * claude-memsync sync --once >>"$HOME/memsync.log" 2>&1
+```
+
+cron has a short `PATH`, no agent and none of your environment variables: give
+the program's full path if it is not found, make sure git can reach the remote
+without a prompt, and give the private-only check a token source that does not
+come from your shell. The log file grows without limit and can hold note names.
 
 ## Unclean stop records
 
@@ -387,6 +459,17 @@ In practice:
   entries exist. Your local commits are kept.
 - The denylist file itself is never parked.
 
+### When a cycle cannot finish
+
+A cycle that gets no answer from git (killed, or not started) or cannot put an
+earlier one in order ends where it stands. The mirror may then hold the only
+checked-out copy of a peer's text, so notes you write meanwhile stay in
+`~/.claude` and are not shared. The log says so in every cycle, with the reason,
+and `claude-memsync status` shows `syncing cannot finish` and since when. The
+next cycle that can compares the two trees first, also after a restart: your
+notes are shared, and a peer's text for the same note is kept as
+`.from-remote-*`.
+
 ### Recovering parked files
 
 Nothing is deleted when a park is set aside. Look in
@@ -462,7 +545,9 @@ purged secret, say) are not replayed and pushed back. Ref logging is switched
 on for these two commands whatever your global git config says. If the daemon
 ever fails to recognise its own rebase, it errs the safe way: it leaves the
 rebase alone and pauses as described below, and `rebase --abort` gets you out.
-A stopped rebase is the daemon's only if the newest rebase start in that reflog (`git -C ~/.claudesync reflog`) carries the
+A stopped rebase is the daemon's if git was killed in it and the daemon left its
+nonce in git's `rebase-merge` directory, which goes when the rebase goes.
+Otherwise it is the daemon's only if the newest rebase start in that reflog (`git -C ~/.claudesync reflog`) carries the
 marker's nonce. With no marker, or with a nonce that is not the newest start, it
 is yours, whatever the timing: that holds for a marker a kill left behind, and
 for a rebase you start during the daemon's fetch or after it. A merge is always
@@ -1021,6 +1106,7 @@ claude-memsync log check decisions.md
     ├── .state/manifest.json              # per-PC delete-detection state
     ├── .state/synced-head                # per-PC, last commit copied into ~/.claude
     ├── .state/paused                     # per-PC, present while syncing waits for a hand-resolved rebase/merge
+    ├── .state/unfinished                 # per-PC, present while no cycle can finish
     ├── .state/pull-running               # per-PC, nonce around the daemon's own pull
     ├── .state/hook-markers/<session>     # per-PC, `changes --hook` baselines
     ├── .state/parked.json, parked/       # per-PC, only during an unfinished park
@@ -1176,7 +1262,11 @@ configured remote, checked at `init` and daemon start. The name, host and
 push-URL checks run with or without a token; without one the API check cannot
 run, so the repo is held. The hourly re-check also stops pushing after `recheckMaxFailures`
 consecutive failures or `recheckMaxAgeHours` without a success (defaults 24 and
-24). The timer needs `githubTokenFile` set; install refuses otherwise. `githubHost`
+24); the check at daemon start is the first success, and hours asleep count.
+Past `recheckMaxAgeHours` a push waits for a new good check: the API is asked at
+the next push, a minute after the last call at the earliest, then after two
+minutes, four and so on up to an hour; after an HTTP 403 or 429 it is left alone
+for the hour. The timer needs `githubTokenFile` set; install refuses otherwise. `githubHost`
 must pair with the API: github.com with api.github.com, or another host with
 `githubApiUrl` set to `https://<host>/api/v3` or `https://api.<host>`. The mode
 refuses ssh remotes while `core.sshCommand`, `GIT_SSH_COMMAND` or `GIT_SSH` is
@@ -2023,7 +2113,8 @@ would need name hashing or a different tool.
   pruned; delete the directory at any time.
 - Moving the `claude-memsync` or `claude-memmerge` binary breaks the configured
   paths (re-run `init --force`, or fix the `filter.memage.*` and `merge.*` git
-  config).
+  config). `init` refuses while the service runs on the sync dir: run
+  `claude-memsync stop`, then `init --force`, then `claude-memsync start`.
 
 ## Host lifecycle
 

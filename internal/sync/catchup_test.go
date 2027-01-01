@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/MarimerLLC/claude-utils/internal/config"
 	"github.com/MarimerLLC/claude-utils/internal/gitwt"
@@ -58,11 +57,7 @@ func (f *pullFixture) restart() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- loop.Run(ctx) }()
-	select {
-	case <-flushed:
-	case <-time.After(20 * time.Second):
-		f.t.Fatal("no startup flush")
-	}
+	awaitStart(f.t, flushed, done)
 	cancel()
 	if err := <-done; err != nil {
 		f.t.Fatal(err)

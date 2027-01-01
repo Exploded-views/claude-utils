@@ -362,6 +362,8 @@ func runStatus(args []string) int {
 		}
 		if line := pausedLine(cfg); line != "" {
 			fmt.Println(line)
+		} else if line := unfinishedLine(cfg); line != "" {
+			fmt.Println(line)
 		}
 		if line := syncpkg.PullRefusedLine(cfg.SyncDir); line != "" {
 			fmt.Println(line)
@@ -431,6 +433,9 @@ func routedStatus() (handled bool, code int) {
 			lines = append(lines, l)
 			code = 1
 		}
+		if l := unfinishedLine(cfg); l != "" {
+			lines = append(lines, l)
+		}
 		if l := heldBackLine(cfg); l != "" {
 			lines = append(lines, l)
 		}
@@ -455,12 +460,26 @@ func pausedLine(cfg config.Config) string {
 	if !ok {
 		return ""
 	}
-	when := ""
-	if !since.IsZero() {
-		when = " since " + since.Local().Format("2006-01-02 15:04")
-	}
-	return "syncing paused" + when + ": a rebase or merge is in progress in " + cfg.SyncDir +
+	return "syncing paused" + sinceText(since) + ": a rebase or merge is in progress in " + cfg.SyncDir +
 		"; finish it, or give it up with git -C " + cfg.SyncDir + " rebase --abort (see docs: Rebase conflicts)"
+}
+
+// unfinishedLine says that no cycle has finished for a while, so that notes
+// written here wait, or is "".
+func unfinishedLine(cfg config.Config) string {
+	since, ok := syncpkg.UnfinishedSince(cfg.SyncDir)
+	if !ok {
+		return ""
+	}
+	return "syncing cannot finish" + sinceText(since) + ": notes written here wait in " + cfg.ClaudeProjectsDir +
+		" and are shared when it can; the log says why (see docs: When a cycle cannot finish)"
+}
+
+func sinceText(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return " since " + t.Local().Format("2006-01-02 15:04")
 }
 
 // runService is the entry point for `claude-memsync run`. It wraps the loop

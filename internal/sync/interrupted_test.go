@@ -452,8 +452,8 @@ func TestPullReflog_NamesTheRebaseWithTheNonce(t *testing.T) {
 	if !strings.HasPrefix(subjects[0], "memsync-pull "+nonce+" (start): checkout ") {
 		t.Errorf("reflog: %q", subjects)
 	}
-	if !stoppedByMarkedPull(f.repo) {
-		t.Error("the daemon's own rebase was not recognised")
+	if ours, err := stoppedByMarkedPull(f.repo); !ours || err != nil {
+		t.Errorf("the daemon's own rebase was not recognised: %v", err)
 	}
 	// The same git, run by the user, names it after the command.
 	u := userRebase(t)
