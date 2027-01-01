@@ -197,11 +197,7 @@ func TestRedact_RunReconcileError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- f.loop.Run(ctx) }()
-	select {
-	case <-flushed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no startup flush")
-	}
+	awaitStart(t, flushed, done)
 	cancel()
 	<-done
 	if !strings.Contains(logs.String(), "reconcile") {

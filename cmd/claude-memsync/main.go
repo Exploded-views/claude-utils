@@ -37,6 +37,8 @@ func main() {
 		os.Exit(runAppToken(os.Args[2:]))
 	case "run":
 		os.Exit(runRun(os.Args[2:]))
+	case "sync":
+		os.Exit(runSync(os.Args[2:]))
 	case "distill":
 		os.Exit(runDistill(os.Args[2:]))
 	case "archive":
@@ -114,6 +116,7 @@ Subcommands:
   app-token   Print a GitHub App installation token (--app <name>) for use as another tool's token command
   repo        repo create <name>: create a private mem-* repo and verify it
   run         Run the sync daemon in the foreground
+  sync        sync --once: pull and push every repo of this host one time (no service needed)
   distill     Rebuild the distilled-memory catalog index (see --prune, --dry-run)
   archive     List or search the archive of deleted notes (archive list, archive search <term>)
   log         log append|check: UTC-minute-stamped decision and state logs
