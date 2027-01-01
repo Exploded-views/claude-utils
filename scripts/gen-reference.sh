@@ -71,6 +71,7 @@ section() {
   section "repo" repo
   section "repo create -h" repo create -h
   section "run -h" run -h
+  section "sync -h" sync -h
   section "distill -h" distill -h
   section "archive" archive
   section "archive list -h" archive list -h

@@ -1,8 +1,6 @@
 package sync
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,11 +21,13 @@ func pausedPath(dir string) string {
 
 // markPaused records that syncing is paused, unless it already says so (the
 // time is when the pause began).
-func markPaused(repo *gitwt.Repo) {
-	if _, err := os.Stat(pausedPath(repo.Dir)); err == nil {
+func markPaused(repo *gitwt.Repo) { markSince(pausedPath(repo.Dir)) }
+
+func markSince(path string) {
+	if _, err := os.Stat(path); err == nil {
 		return
 	}
-	_ = writeSynced(pausedPath(repo.Dir), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"))
+	_ = writeSynced(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"))
 }
 
 func clearPaused(repo *gitwt.Repo) {
@@ -37,9 +37,20 @@ func clearPaused(repo *gitwt.Repo) {
 // PausedSince reports whether the daemon is paused for a rebase or merge the
 // user is resolving in the sync repo in dir, and since when (zero if the file
 // cannot be read).
-func PausedSince(dir string) (time.Time, bool) {
-	b, err := os.ReadFile(pausedPath(dir))
-	if errors.Is(err, fs.ErrNotExist) || err != nil {
+func PausedSince(dir string) (time.Time, bool) { return readSince(pausedPath(dir)) }
+
+// unfinishedPath is written while no cycle can finish (see noteUnfinished), with
+// the time of the first one, and removed by the next that does.
+func unfinishedPath(dir string) string {
+	return filepath.Join(dir, manifestStateDir, "unfinished")
+}
+
+// UnfinishedSince is PausedSince for cycles that could not finish.
+func UnfinishedSince(dir string) (time.Time, bool) { return readSince(unfinishedPath(dir)) }
+
+func readSince(path string) (time.Time, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
 		return time.Time{}, false
 	}
 	t, _ := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))

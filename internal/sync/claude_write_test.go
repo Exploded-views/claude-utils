@@ -14,9 +14,9 @@ func TestReplaceNote_LooksOnceMoreBeforeTheChange(t *testing.T) {
 	writeMem(t, r.Claude, "p1", "n.md", "synced\n")
 	p := filepath.Join(r.Claude, "p1", "memory", "n.md")
 	for _, next := range []noteText{{true, []byte("incoming\n")}, {}} {
-		edit := func() noteText { // asked between the first look and the change
+		edit := func() (noteText, error) { // asked between the first look and the change
 			writeMem(t, r.Claude, "p1", "n.md", writtenHere)
-			return noteText{true, []byte("synced\n")}
+			return noteText{true, []byte("synced\n")}, nil
 		}
 		if err := replaceNote(r, "p1", "n.md", edit, next); !errors.Is(err, errNoteChanged) {
 			t.Errorf("next exists %v: %v, want errNoteChanged", next.exists, err)
@@ -31,7 +31,7 @@ func TestReplaceNote_LooksOnceMoreBeforeTheChange(t *testing.T) {
 	}
 	// Line ends git changed at checkout are not an edit.
 	writeMem(t, r.Claude, "p1", "n.md", "synced\r\n")
-	known := func() noteText { return noteText{true, []byte("synced\n")} }
+	known := func() (noteText, error) { return noteText{true, []byte("synced\n")}, nil }
 	if err := replaceNote(r, "p1", "n.md", known, noteText{true, []byte("incoming\n")}); err != nil {
 		t.Errorf("a note that differs in line ends only: %v", err)
 	}

@@ -2,6 +2,8 @@ package sync
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -22,7 +24,7 @@ func PopulateClaude(r Roots) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	n, failed := 0, 0
+	n, failed, pending := 0, 0, 0
 	for _, hash := range hashes {
 		dir := filepath.Join(r.Mirror, hash, "memory")
 		if !realDirOrMissing(filepath.Join(r.Mirror, hash)) || !realDirOrMissing(dir) {
@@ -31,6 +33,9 @@ func PopulateClaude(r Roots) (int, error) {
 		}
 		ents, err := os.ReadDir(dir)
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				r.note(errors.New("a memory folder of the sync repo cannot be read"))
+			}
 			continue
 		}
 		for _, e := range ents {
@@ -47,6 +52,7 @@ func PopulateClaude(r Roots) (int, error) {
 			}
 			switch err := CopyToClaude(r, hash, e.Name()); {
 			case errors.Is(err, ErrCiphertext):
+				pending++
 				continue
 			case err != nil:
 				failed++
@@ -57,6 +63,10 @@ func PopulateClaude(r Roots) (int, error) {
 	}
 	if failed > 0 {
 		log.Printf("%d note(s) could not be copied from the sync repo into the Claude tree; the next cycle tries again", failed)
+		r.note(fmt.Errorf("%d note(s) could not be copied into the Claude tree", failed))
+	}
+	if pending > 0 {
+		r.note(fmt.Errorf("%d file(s) left pending: %w", pending, errPendingCiphertext))
 	}
 	return n, nil
 }

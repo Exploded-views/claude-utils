@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MarimerLLC/claude-utils/internal/testenv"
 )
 
 func skipWin(t *testing.T) {
@@ -144,7 +147,7 @@ func TestFeedFailureAndTimeoutHideInput(t *testing.T) {
 // The same table drives scripts/bootstrap_test.sh against the bootstrap's
 // shell implementation of these rules.
 func TestSplitArgsSharedTable(t *testing.T) {
-	b, err := os.ReadFile("testdata/splitargs.tsv")
+	b, err := os.ReadFile(filepath.Join(testenv.SrcDir(), "testdata", "splitargs.tsv"))
 	if err != nil {
 		t.Fatal(err)
 	}

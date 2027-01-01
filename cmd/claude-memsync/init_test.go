@@ -139,6 +139,23 @@ func TestPausedLine(t *testing.T) {
 	}
 }
 
+func TestUnfinishedLine(t *testing.T) {
+	cfg, _ := initFixture(t)
+	if got := unfinishedLine(cfg); got != "" {
+		t.Fatalf("a cycle is unfinished in a new repo: %q", got)
+	}
+	dir := filepath.Join(cfg.SyncDir, ".state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unfinished"), []byte("2026-10-24T04:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := unfinishedLine(cfg); !strings.Contains(got, "cannot finish since 2026") || !strings.Contains(got, cfg.ClaudeProjectsDir) {
+		t.Errorf("got %q", got)
+	}
+}
+
 // Init of one repo in a routed host never commits a folder routed elsewhere.
 func TestBootstrap_OwnsGateKeepsOtherReposFoldersOut(t *testing.T) {
 	cfg, origin := initFixture(t)

@@ -353,9 +353,10 @@ type Router struct {
 	afterCompute func()
 	have         func(repo string) bool
 
-	// SSHHost maps an ssh host alias to the real host name (ssh -G). nil
-	// leaves hosts as written.
-	SSHHost func(host string) string
+	// SSHHost maps an ssh host alias to the real host name (ssh -G), "" when
+	// there is none. An error means that ssh did not answer in time. nil leaves
+	// hosts as written.
+	SSHHost func(host string) (string, error)
 
 	// Resolve gives the remote key of a folder's project directory. Tests
 	// replace it; the default reads the git origin of the directory.
@@ -400,7 +401,14 @@ type Router struct {
 	logged   map[string]bool
 	owners   map[string]string
 	loaded   bool
+
+	timeouts  atomic.Int64 // see Timeouts
+	rootsLate sync.Map     // folders whose root commits git did not give in time
 }
+
+// Timeouts counts the decisions that ended because git or ssh ran out of time: such a
+// folder is denied although no rule denies it.
+func (r *Router) Timeouts() int { return int(r.timeouts.Load()) }
 
 // New returns a Router. have reports whether this host has the named repo.
 func New(f File, have func(repo string) bool) *Router {
@@ -472,10 +480,20 @@ func (r *Router) defaultResolve(folder string) (string, resolution) {
 	case 0:
 		return "", resolutionNone
 	case 1:
-		if u, ok := remoteURL(c[0]); ok && u != "" {
-			if k, ok := NormalizeRemote(rewriteSSHHost(u, r.SSHHost)); ok {
-				return k, resolutionOK
+		u, ok, late := remoteURLTimed(c[0])
+		var key string
+		if ok && u != "" {
+			real, err := rewriteSSHHost(u, r.SSHHost)
+			late = late || err != nil // the alias alone could match another rule
+			if err == nil {
+				key, ok = NormalizeRemote(real)
 			}
+		}
+		if late {
+			r.timeouts.Add(1)
+		}
+		if ok && key != "" {
+			return key, resolutionOK
 		}
 		return "", resolutionNone
 	}
@@ -526,6 +544,10 @@ func (r *Router) compute(folder string) Decision {
 			continue
 		}
 		d = r.identityLocked(folder, d, key, keyOK, roots, rootsOK)
+		// Without its root commits a renamed folder stays denied.
+		if _, late := r.rootsLate.LoadAndDelete(folder); late && d.Repo == "" {
+			r.timeouts.Add(1)
+		}
 		r.cache[folder] = d
 		r.noteLargeLocked(folder, d, live)
 		r.noteLocked(folder, d)

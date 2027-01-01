@@ -165,6 +165,23 @@ func classify(ctx context.Context, err error) error {
 	return errors.New("secret command could not be run")
 }
 
+// command is argv ready to start, and the function that runs it. Where nobody
+// answers a prompt it is one of the children proc.KillAll ends, in a process
+// group of its own after proc.Group. Everywhere else it stays in the terminal's
+// group, because a password manager may have to read the terminal.
+func command(ctx context.Context, argv []string) (cmd *exec.Cmd, run func() error) {
+	if daemon.Load() {
+		cmd = proc.CommandContext(ctx, argv[0], argv[1:]...)
+		run = func() error { return proc.Run(cmd) }
+	} else {
+		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
+		proc.HideWindow(cmd)
+		run = cmd.Run
+	}
+	cmd.WaitDelay = time.Second
+	return cmd, run
+}
+
 // Run executes argv and returns its stdout. stderr is discarded.
 func Run(ctx context.Context, argv []string, timeout time.Duration) ([]byte, error) {
 	if err := check(argv); err != nil {
@@ -175,12 +192,10 @@ func Run(ctx context.Context, argv []string, timeout time.Duration) ([]byte, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	proc.HideWindow(cmd)
+	cmd, run := command(ctx, argv)
 	out := &capWriter{}
 	cmd.Stdout = out
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
+	if err := run(); err != nil {
 		return nil, classify(ctx, err)
 	}
 	return out.buf.Bytes(), nil
@@ -197,11 +212,9 @@ func Feed(ctx context.Context, argv []string, input []byte, timeout time.Duratio
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	proc.HideWindow(cmd)
+	cmd, run := command(ctx, argv)
 	cmd.Stdin = bytes.NewReader(input)
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
+	if err := run(); err != nil {
 		return classify(ctx, err)
 	}
 	return nil

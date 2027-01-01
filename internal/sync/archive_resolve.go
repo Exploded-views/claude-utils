@@ -38,8 +38,8 @@ const maxResolveRounds = 100
 func resolveArchiveConflicts(repo *gitwt.Repo) (int, error) {
 	total := 0
 	for round := 0; round < maxResolveRounds; round++ {
-		if !repo.RebaseInProgress() || !stoppedByMarkedPull(repo) {
-			return total, nil
+		if ours, err := stoppedByMarkedPull(repo); !ours || err != nil {
+			return total, err
 		}
 		entries, err := repo.UnmergedEntries()
 		if err != nil {
@@ -101,7 +101,10 @@ func (r resolution) apply(repo *gitwt.Repo) error {
 	// must hold the bytes it is named for: put those back (they are in history).
 	if parts := strings.Split(r.path, "/"); len(parts) == 4 && parts[2] != archive.DistilledFolder {
 		if orig, prefix, ok := archiveNameHash(parts[3]); ok && !archiveBytesMatch(parts[3], []byte(content)) {
-			b, found := findOriginal(repo, "HEAD", r.path, parts[2], orig, prefix)
+			b, found, err := findOriginal(repo, "HEAD", r.path, parts[2], orig, prefix)
+			if err != nil {
+				return err
+			}
 			if !found {
 				return fmt.Errorf("an archive copy does not match its name and its original text cannot be found")
 			}

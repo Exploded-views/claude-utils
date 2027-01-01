@@ -362,7 +362,7 @@ func broadRouter(root string) *Router {
 	)
 	r := New(f, func(string) bool { return true })
 	r.Logf = func(string, ...any) {}
-	r.SSHHost = func(h string) string { return h }
+	r.SSHHost = func(h string) (string, error) { return h, nil }
 	return r
 }
 
@@ -408,11 +408,11 @@ func TestInsteadOfAndSSHAliasResolveToRealHost(t *testing.T) {
 	root := t.TempDir()
 	repo := clientRepo(t, root, "git@client-alias:Client-Org/app.git")
 	r := broadRouter(root)
-	r.SSHHost = func(h string) string {
+	r.SSHHost = func(h string) (string, error) {
 		if h == "client-alias" {
-			return "github.com"
+			return "github.com", nil
 		}
-		return h
+		return h, nil
 	}
 	if d := r.Decide(escape(repo)); d.Repo != "client-a" {
 		t.Fatalf("ssh alias: %+v", d)
@@ -431,11 +431,11 @@ func TestInsteadOfAndSSHAliasResolveToRealHost(t *testing.T) {
 }
 
 func TestRewriteSSHHost(t *testing.T) {
-	look := func(h string) string {
+	look := func(h string) (string, error) {
 		if h == "alias" {
-			return "real.example"
+			return "real.example", nil
 		}
-		return ""
+		return "", nil
 	}
 	for in, want := range map[string]string{
 		"git@alias:o/r.git":        "git@real.example:o/r.git",
@@ -443,8 +443,8 @@ func TestRewriteSSHHost(t *testing.T) {
 		"https://alias/o/r":        "https://alias/o/r",
 		"git@other:o/r.git":        "git@other:o/r.git",
 	} {
-		if got := rewriteSSHHost(in, look); got != want {
-			t.Errorf("%q -> %q, want %q", in, got, want)
+		if got, err := rewriteSSHHost(in, look); got != want || err != nil {
+			t.Errorf("%q -> %q %v, want %q", in, got, err, want)
 		}
 	}
 }
@@ -453,14 +453,14 @@ func TestRewriteSSHHost(t *testing.T) {
 // github.com, as the private-only guard already treats it (ghguard host.go): a
 // checkout cloned over ssh on such a host must route by its github.com key.
 func TestRewriteSSHHost_GitHub443EndpointIsGitHub(t *testing.T) {
-	look := func(h string) string {
+	look := func(h string) (string, error) {
 		switch h {
 		case "github.com", "gh443":
-			return "ssh.github.com"
+			return "ssh.github.com", nil
 		case "SSH.GitHub.com":
-			return "SSH.GitHub.com"
+			return "SSH.GitHub.com", nil
 		}
-		return ""
+		return "", nil
 	}
 	for in, want := range map[string]string{
 		"git@github.com:Me/Thing.git":           "github.com/me/thing",
@@ -468,12 +468,14 @@ func TestRewriteSSHHost_GitHub443EndpointIsGitHub(t *testing.T) {
 		"ssh://git@github.com:443/Me/Thing.git": "github.com/me/thing",
 		"git@SSH.GitHub.com:Me/Thing.git":       "github.com/me/thing",
 	} {
-		k, ok := NormalizeRemote(rewriteSSHHost(in, look))
+		real, _ := rewriteSSHHost(in, look)
+		k, ok := NormalizeRemote(real)
 		if !ok || k != want {
 			t.Errorf("%q -> %q %v, want %q", in, k, ok, want)
 		}
 	}
-	if k, _ := NormalizeRemote(rewriteSSHHost("git@x:o/r.git", func(string) string { return "ssh.gitlab.com" })); k != "ssh.gitlab.com/o/r" {
+	real, _ := rewriteSSHHost("git@x:o/r.git", func(string) (string, error) { return "ssh.gitlab.com", nil })
+	if k, _ := NormalizeRemote(real); k != "ssh.gitlab.com/o/r" {
 		t.Errorf("only GitHub's endpoint folds: %q", k)
 	}
 }
@@ -571,8 +573,8 @@ func TestDecideDoesNotCacheAcrossReplace(t *testing.T) {
 }
 
 func TestSSHHostRefusesOptionLookingHosts(t *testing.T) {
-	if got := sshHostname("-oProxyCommand=touch /tmp/x"); got != "" {
-		t.Fatalf("got %q", got)
+	if got, err := sshHostname("-oProxyCommand=touch /tmp/x"); got != "" || err != nil {
+		t.Fatalf("got %q %v", got, err)
 	}
 }
 

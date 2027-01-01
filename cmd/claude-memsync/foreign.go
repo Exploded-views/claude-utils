@@ -76,6 +76,13 @@ func checkForeign(writers []foreign.Writer, ignore bool) error {
 // extra signal (a busy host writes memory all the time), so it only runs on the
 // first start after init of each repo, or when forced.
 func startGuard(configPath, routes string, routed bool, opts guardOpts) error {
+	return startGuardFor(configPath, routes, routed, opts, nil)
+}
+
+// startGuardFor is startGuard with the quiet window and its marker kept to the
+// routed sync dirs only accepts (nil: all), for a command that writes to the
+// repos it holds the lock of. The foreign writers of every repo still count.
+func startGuardFor(configPath, routes string, routed bool, opts guardOpts, only func(syncDir string) bool) error {
 	if err := opts.validate(); err != nil {
 		return err
 	}
@@ -95,6 +102,9 @@ func startGuard(configPath, routes string, routed bool, opts guardOpts) error {
 		for _, name := range set.names() {
 			cfg := set.Cfgs[name]
 			writers = append(writers, cfg.ForeignWriters...)
+			if only != nil && !only(cfg.SyncDir) {
+				continue
+			}
 			repos = append(repos, repo{cfg.SyncDir, foreign.Target{Claude: cfg.ClaudeProjectsDir, Owns: set.Router.Owns(name)}, cfg.QuietSec()})
 		}
 	} else {

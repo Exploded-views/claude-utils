@@ -32,7 +32,9 @@ func refuseLocalOnly(repo *gitwt.Repo, branch string) error {
 		return fmt.Errorf("cannot check the fetched tree: sync dir %q is not readable", repo.Dir)
 	}
 	ref := "refs/remotes/origin/" + branch
-	if _, err := repo.Run("rev-parse", "--verify", "--quiet", ref); err != nil {
+	if _, err := repo.Run("rev-parse", "--verify", "--quiet", ref); gitwt.ExitCode(err) < 0 {
+		return fmt.Errorf("cannot check the fetched tree: %w: %w", gitwt.ErrNoAnswer, err)
+	} else if err != nil {
 		return nil // no remote branch yet: nothing to refuse
 	}
 	bad, err := repo.TrackedLocalOnly(ref)

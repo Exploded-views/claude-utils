@@ -51,9 +51,9 @@ func readNote(p string) (noteText, error) {
 
 // replaceNote makes the Claude copy of a note be next (a next that does not
 // exist deletes it) if it is what known says; known is only asked when the copy
-// is not next already. The copy is looked at once more right before the change,
+// is not next already, and its error ends the change. The copy is looked at once more right before the change,
 // so an edit made while the new file was being written is seen.
-func replaceNote(r Roots, hash, name string, known func() noteText, next noteText) error {
+func replaceNote(r Roots, hash, name string, known func() (noteText, error), next noteText) error {
 	dst := filepath.Join(r.Claude, hash, "memory", name)
 	cur, err := readNote(dst)
 	if err != nil {
@@ -62,7 +62,9 @@ func replaceNote(r Roots, hash, name string, known func() noteText, next noteTex
 	if cur.exists == next.exists && bytes.Equal(cur.text, next.text) {
 		return nil
 	}
-	if !cur.same(known()) {
+	if old, err := known(); err != nil {
+		return err
+	} else if !cur.same(old) {
 		return errNoteChanged
 	}
 	unchanged := func() error {
@@ -102,7 +104,7 @@ func incomingNote(r Roots, hash, name string) (noteText, error) {
 // incoming version is kept beside the mirror file as .from-remote-*. It reports
 // whether the Claude copy was left alone. On a read-only host, which could not
 // commit a merge, the sync repo wins (see CopyToClaude).
-func takeIncoming(r Roots, hash, name string, known func() noteText) (kept bool, err error) {
+func takeIncoming(r Roots, hash, name string, known func() (noteText, error)) (kept bool, err error) {
 	if skipIfLinked(r, hash, name) {
 		return false, nil
 	}
@@ -118,8 +120,12 @@ func takeIncoming(r Roots, hash, name string, known func() noteText) (kept bool,
 	}
 	mirror := filepath.Join(r.Mirror, hash, "memory", name)
 	if name == "MEMORY.md" {
+		base, err := known()
+		if err != nil {
+			return false, err
+		}
 		cur, err := readNote(filepath.Join(r.Claude, hash, "memory", name))
-		if base := known(); err == nil && cur.exists && base.exists {
+		if err == nil && cur.exists && base.exists {
 			merged, conflict := merge.Merge(string(base.text), string(cur.text), string(in.text))
 			if !conflict && replaceMerged(r, hash, name, cur.text, base.text, []byte(merged)) == nil {
 				return false, writeAtomic(mirror, []byte(merged))
@@ -148,7 +154,7 @@ func replaceMerged(r Roots, hash, name string, cur, base, merged []byte) error {
 			break
 		}
 	}
-	return replaceNote(r, hash, name, func() noteText { return noteText{true, cur} }, noteText{true, merged})
+	return replaceNote(r, hash, name, func() (noteText, error) { return noteText{true, cur}, nil }, noteText{true, merged})
 }
 
 // CopyToClaude makes the Claude copy of a note the mirror's, whatever it holds:
@@ -174,7 +180,7 @@ func CopyToClaude(r Roots, hash, name string) error {
 			return err
 		}
 	}
-	return replaceNote(r, hash, name, func() noteText { return cur }, in)
+	return replaceNote(r, hash, name, func() (noteText, error) { return cur, nil }, in)
 }
 
 // keepReplaced keeps a text from the Claude tree in .state/replaced of the sync

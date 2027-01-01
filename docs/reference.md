@@ -19,6 +19,7 @@ Subcommands:
   app-token   Print a GitHub App installation token (--app <name>) for use as another tool's token command
   repo        repo create <name>: create a private mem-* repo and verify it
   run         Run the sync daemon in the foreground
+  sync        sync --once: pull and push every repo of this host one time (no service needed)
   distill     Rebuild the distilled-memory catalog index (see --prune, --dry-run)
   archive     List or search the archive of deleted notes (archive list, archive search <term>)
   log         log append|check: UTC-minute-stamped decision and state logs
@@ -230,6 +231,24 @@ Usage of run:
     	path to routes.json (default: $CLAUDE_MEMSYNC_ROUTES, then ~/.config/claude-memsync/routes.json if it exists)
   -skip-quiet-window
     	skip the start-up quiet window on a deliberate first start
+```
+
+## `claude-memsync sync -h`
+
+```text
+Usage of sync:
+  -config string
+    	path to config.json of the one repo to sync
+  -ignore-foreign-writers
+    	sync although a foreignWriters entry is active or cannot be checked, and end a pause (logged); with a routes file, or for a paused repo, an active writer still holds it
+  -once
+    	pull and push one time, then exit (required)
+  -repo string
+    	sync only this repo of routes.json (default: every repo this host has)
+  -routes string
+    	path to routes.json (default: $CLAUDE_MEMSYNC_ROUTES, then ~/.config/claude-memsync/routes.json if it exists)
+  -timeout duration
+    	longest the whole run may take, such as 90s or 30m (0: no limit) (default 10m0s)
 ```
 
 ## `claude-memsync distill -h`

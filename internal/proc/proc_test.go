@@ -24,3 +24,19 @@ func TestReleaseGenIgnoresAStaleGeneration(t *testing.T) {
 		t.Errorf("the current ReleaseGen did not release: %v", err)
 	}
 }
+
+func TestStoppedSaysWhetherKillAllWasCalled(t *testing.T) {
+	t.Cleanup(Release)
+	Release()
+	if Stopped() {
+		t.Error("Stopped is true before KillAll")
+	}
+	KillAll()
+	if !Stopped() {
+		t.Error("Stopped is false after KillAll")
+	}
+	Release()
+	if Stopped() {
+		t.Error("Stopped is true after Release")
+	}
+}
