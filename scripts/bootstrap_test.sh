@@ -1664,7 +1664,7 @@ pjrun --project app
 mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
 pjrun
 check "two owners, the unrouted checkout found first: the routed one stays" [ "$RC|$(remotes)" = "0|github.com/gitgat/app" ]
-OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into that memory repo)"
+OTHERL="  $H/code/a-other: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into the same memory repo as the other's)"
 check "... and the other one is listed as not synced" outline "$OTHERL"
 # neither is routed any more: the project whose notes the repo holds still comes before the one found first
 pjrun --skip-project app
@@ -1694,7 +1694,7 @@ mkgit "$H/code/a-other" "git@github.com:example-org/app.git"
 mkgit "$H/code/b-mine" "git@github.com:gitgat/app.git"
 pjrun
 check "a new host, two owners: the line does not count on a rule of the other's" \
-  outline "  $H/code/b-mine: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into that memory repo)"
+  outline "  $H/code/b-mine: not synced (there is one memory repo per repo name, and another owner's app is the one listed; to take this one instead, put a rule for this remote in routes.json, in place of the other's if it has one; its notes then go into the same memory repo as the other's)"
 handroutes '{"remote":"github.com/gitgat/app","repo":"project-app"}'
 pjrun
 check "... a rule for this one takes it, and the other is not synced" \
