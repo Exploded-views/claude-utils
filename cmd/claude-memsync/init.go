@@ -309,12 +309,12 @@ func bootstrapFull(cfg config.Config, force bool, denylist []byte, enc *encryptS
 		}
 	}
 
-	// No service may work on the repo meanwhile. The lock file lies in the sync
-	// dir, and git clones only into an empty one: so the lock is taken here if
-	// the file is there, which it is once a service has run, else after the clone.
+	// Nobody else may work on the repo meanwhile. The lock file lies in the sync
+	// dir, and git clones only into an empty one: so in a new or empty folder the
+	// lock is taken after the clone, in any other one here, before the first change.
 	var held *lock.Lock
 	defer func() { held.Release() }()
-	if _, err := os.Lstat(lock.Path(cfg.SyncDir)); err == nil {
+	if entries, err := os.ReadDir(cfg.SyncDir); existed && (err != nil || len(entries) > 0) {
 		if held, err = lockForInit(cfg.SyncDir, false); err != nil {
 			return err
 		}
